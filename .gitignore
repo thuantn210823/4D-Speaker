@@ -1,0 +1,13 @@
+cache/
+*.zip
+.DS_Store
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+DiariZen/
+data/
+dover-lap/
+pyannote-audio/
+redimnet2/
+requirements.txt

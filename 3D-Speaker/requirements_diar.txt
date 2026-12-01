@@ -1,0 +1,60 @@
+# Requirements for the configurable cascaded diarization pipeline (README_diar.md).
+# Inference only (no training / video / ASR deps). Python 3.11 or 3.12.
+# System tools: ffmpeg (4-9, for torchcodec), libsndfile1, perl (DER scoring via md-eval.pl).
+#
+#   pip install -r requirements_diar.txt -c constraints_diar.txt
+#   SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYANNOTE_AUDIO=4.0.0 pip install -e ../pyannote-audio
+#
+# Versions come from a pip resolve against PyPI on 2026-12-01 (all have Python 3.11 and 3.12 wheels).
+# constraints_diar.txt pins every transitive package of that resolve, so pip does not backtrack
+# ("resolution-too-deep"). If your package mirror lacks one of those versions, lower that single pin.
+#
+# Do NOT install DiariZen/pyannote-audio in the same environment (it is a different pyannote.audio).
+
+# --- core (torch / torchaudio / torchcodec must stay a matched set) ---
+torch==2.8.0
+torchaudio==2.8.0
+torchcodec==0.7.0
+numpy==2.4.6
+scipy==1.17.1
+scikit-learn==1.9.1
+PyYAML==6.0.4
+tqdm==4.70.1
+soundfile==0.14.0
+huggingface-hub==2.5.0
+
+# --- VAD + 3D-Speaker model download (modelscope pipeline needs funasr) ---
+modelscope[framework]==1.40.3   # "framework" extra is needed by modelscope.pipelines (FSMN VAD)
+funasr==1.4.29
+
+# --- optional VAD backend (vad.name: silero) ---
+silero-vad==6.3
+
+# --- clustering ---
+fastcluster==1.3.0
+# Only for cluster.name: umap_hdbscan (optional). umap-learn 0.6.0 comes in via funasr; hdbscan can fail
+# to build from source, install it with `conda install -c conda-forge hdbscan`
+# or `pip install --only-binary=:all: hdbscan`.
+# hdbscan
+
+# --- pyannote-audio (new) runtime deps; the package itself is installed with `pip install -e ../pyannote-audio` ---
+einops==0.8.2
+lightning==2.6.6
+torchmetrics==1.9.0
+torch-audiomentations==0.12.0
+pytorch-metric-learning==2.9.0
+asteroid-filterbanks==0.4.0
+pyannote-core==6.1.0
+pyannote-database==6.3.0
+pyannote-metrics==4.2.0
+pyannote-pipeline==4.1.0
+pyannoteai-sdk==0.4.0
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp==1.45.2
+safetensors==0.8.0
+rich==15.0.0
+matplotlib==3.11.2
+
+# Conditional extras: jieba (stage 8 transcription only; also pulled in by funasr), onnxruntime (only with vad.onnx: true).
+# ReDimNet2 needs nothing beyond torch, torchaudio, numpy, scipy (its repo is added to sys.path via `repo_dir`).

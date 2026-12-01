@@ -1,0 +1,246 @@
+Audit verdict — 3D-Speaker configurable diarization (README_diar.md + conf/diar_cache.yaml)
+Date: 2026-01-06
+================================================================================
+
+SUMMARY
+-------
+Syntax:      all clean — ast.parse on every diarization-path .py, bash -n
+             run_audio.sh, yaml.safe_load on diar_cache.yaml. No syntax errors.
+Config:      every key in diar_cache.yaml (active AND commented alternates) is
+             consumed by the code; all model paths on disk exist; builders
+             dispatch correctly. BUT two switches will not work as the README
+             claims (see below).
+requirements_diar.txt: OK for the diarization path (stages 1-7 / CLI), with
+             pin risks and 2 conditional gaps.
+
+
+1. SWITCH MATRIX (diar_cache.yaml)
+----------------------------------
+vad: fsmn <-> silero                      OK  silero kwargs validated against
+                                             _SILERO_KEYS; fsmn uses local
+                                             model_dir (exists).
+embedding: campplus <-> eres2netv2 <->     OK  all 4 checkpoints/paths exist;
+  redimnet2 <-> wespeaker_resnet34             keys checkpoint/repo_dir/
+                                             subfolder read correctly;
+                                             redimnet2 .pt has
+                                             {'model_config','state_dict'}.
+overlap: pyannote (local community-1)      OK  no HF token needed (path exists
+                                             -> needs_hf_token = False).
+cluster: spectral <-> pyannote_ahc         OK  arg sets match constructors
+                                             exactly.
+cluster: spectral -> vbx with CAM++        FAIL crashes — PLDA mean1 is 256-d;
+  still active                                 CAM++ is 192-d -> numpy
+                                             broadcast error at
+                                             clustering.py:83 (x - mean1).
+                                             README:96 says "runs but is
+                                             mismatched / may score worse" —
+                                             WRONG, it raises. Must switch to
+                                             wespeaker_resnet34 in the same
+                                             edit (as YAML comment line 55
+                                             already says).
+chunk: {dur, step}                         OK  honored in both API
+                                             (infer_diarization.py:101-103) and
+                                             recipe (prepare_subseg_json.py:20-24).
+Swap only cluster.name, keep old args      FAIL TypeError — each commented
+                                             block must be swapped as a whole
+                                             (name+args); YAML structure does
+                                             this correctly if you follow the
+                                             header comment.
+
+
+2. BUGS FOUND (prioritized)
+---------------------------
+WILL BITE YOU:
+
+B1. Install blocker: pip install -e ../pyannote-audio (README:15) — the checkout
+    has NO .git, but pyproject.toml:49-50 uses
+    [tool.hatch.version] source = "vcs" with no fallback -> editable install
+    fails version detection. pyannote-audio is also not installed in the current
+    env yet.
+
+B2. run_audio.sh:31 HF-token guard is skipped whenever ANY --backend_conf is
+    given; with diar_backends.yaml (default segmentation3 = Hub id) +
+    --include_overlap true you pass the guard then die in stage 2
+    (overlap.py:37 Model.from_pretrained('pyannote/segmentation-3.0')).
+    diar_cache.yaml is safe (local path); README:183's example uses
+    diar_backends.yaml -> NOT safe.
+
+B3. Stale exp/json/segmentation.pkl is merged into VAD even when re-running
+    with --include_overlap false (voice_activity_detection.py:43-48). Run once
+    with overlap, then again without -> overlap-derived regions still folded
+    into VAD. No README/run_audio.sh hint to delete exp/json/.
+
+B4. Stale embeddings: exp/embs/*.pkl reused whenever files exist
+    (extract_diar_embeddings.py:191). Changing vad: or chunk: does NOT
+    invalidate the cache; README only warns about embedding:.
+    Also: with include_overlap=true, --stage 5 alone writes only intermediate
+    RTTMs (run_audio.sh:75-79); final exp/rttm/*.rttm (and DER) need
+    --stage 5 --stop_stage 6. README:190 advice is incomplete.
+
+EDGE-CASE CRASHES (API path):
+
+B5. infer_diarization.py:169 — all-silence file -> max([]) -> ValueError.
+    Recipe path degrades gracefully instead (extract_diar_embeddings.py:147-151).
+
+B6. infer_diarization.py:267 — t leaked from loop; single-frame timestamps ->
+    NameError (if is_active at end of loop and inner for never ran).
+
+B7. speakerlab/utils/utils.py:16 — config_file.endwith('.yaml') typo ->
+    AttributeError. Latent: parse_config is imported by compute_der.py:10 but
+    never called on the diar path.
+
+B8. clustering.py:83 — no dim guard on VBx (turns the vbx/campplus mismatch of
+    the switch table into a cryptic numpy broadcast error instead of a clear
+    message).
+
+B9. cluster.py:191-194 — with <40 chunks (cluster_line), cluster_for_short(X)
+    drops kwargs -> --speaker_num / oracle_num silently ignored.
+
+B10. Stage 7 (compute_der.py:39-45) FileNotFoundError if any recording
+    produced no embedding/RTTM (cluster_and_postprocess.py:60-62 just warns and
+    continues) -> set -e aborts the whole DER stage.
+    Also run_audio.sh:96: plain `while read line` drops the last line of
+    examples/refrttm.list if it has no trailing newline.
+
+MINOR / LOW:
+
+B11. run_audio.sh:96 writes $exp/concat_ref_rttm but never mkdir -p $exp
+     (only mkdir -p $examples at :39) -> fresh-checkout --stage 7 fails.
+B12. voice_activity_detection.py:85-86 / prepare_subseg_json.py:47-48:
+     os.makedirs(os.path.dirname(out_file)) fails when dirname is ''
+     (bare filename). Only hits manual invocation, not the recipe.
+B13. refine_with_OD.py:38 reloads the full overlap model just for geometry
+     (double model load; re-hits the HF gate from B2).
+B14. compute_der.py:33 typo [ERROE]; sys.exit() returns 0 on empty subseg.json.
+B15. Unquoted $backend_conf / $wav_list / $gpus expansions in run_audio.sh
+     break on paths with spaces.
+B16. Silero VAD never moved to GPU (always CPU) — perf only.
+B17. Unknown keys silently dropped (embedding.args for redimnet2, overlap
+     step_ratio/batch_size/hf_token undocumented in README, etc.).
+B18. Models loaded twice (parent validation + each worker) in CLI path —
+     README:225-226 "once" claim is only half true.
+
+
+3. README_diar.md DOC INCONSISTENCIES
+--------------------------------------
+- Line 171: backend_conf="conf/diar_backends.yaml" only resolves from the
+  recipe dir; sections 4.1/5b use egs/3dspeaker/speaker-diarization/conf/...
+  Copy-paste from that snippet fails when run from 3D-Speaker/.
+- Layout (235-248) lists only conf/diar_backends.yaml; conf/diar_cache.yaml
+  (documented in section 5b) is missing.
+- Line 96 VBx pairing wording wrong (see switch table: it CRASHES, does not
+  "score worse").
+- Line 190: "--stage 5" should be "--stage 5 --stop_stage 6" when overlap is on.
+- Line 186: "Edit examples/wav.list first" but examples/ does not exist yet
+  (stage 1 creates it, and needs network/wget); creating it yourself skips
+  stage 1.
+- Line 13/230-233 prescribes Python 3.11; local/__pycache__ shows modules were
+  imported under 3.13 (cosmetic).
+- Line 19: running from 3D-Speaker/ works only via the sys.path fallback at
+  infer_diarization.py:24-28; recipe relies on path.sh PYTHONPATH=../../../.
+- egs/.../README.md:50 documents --include_overlap=true (equals form) but
+  local/parse_options.sh:55-56 rejects --*=*; README_diar's
+  "--include_overlap true" form is the correct one.
+
+
+4. requirements_diar.txt VERDICT
+--------------------------------
+OK for the documented task (CLI + run_audio.sh stages 1-7, default
+FSMN/CAM++/segmentation-3/spectral, all backends switchable): every
+third-party import reachable on that path is either listed or guaranteed by
+pip install -e ../pyannote-audio / transitive deps; nothing listed is harmful.
+
+- fastcluster / umap-learn / hdbscan are genuinely MANDATORY: top-level imports
+  in process/cluster.py:10-20 (the try/except RAISES), and spectral is the
+  default cluster.
+- funasr is required at runtime by FSMN VAD (modelscope funasr-pipeline;
+  cache/.../configuration.json).
+- silero-vad import path (load_silero_vad, get_speech_timestamps) matches the
+  pip package API; kwargs all exist.
+- Lines 35-51 (pyannote block) + line 20 (huggingface-hub) are REDUNDANT
+  duplicates of pyannote-audio's own pyproject deps — harmless, intentional.
+- torchcodec (line 13) not imported by 3D-Speaker but do NOT remove: pyannote
+  imports it and torchaudio>=2.9 makes torchaudio.load a torchcodec alias.
+
+Recommended pin tightening (not blockers):
+- torch==2.8.*, torchaudio==2.8.*, torchcodec==0.7.* as a matched set
+  (torchcodec declares no torch pin -> ABI break risk; torchcodec needs system
+  FFmpeg 4-9).
+- modelscope>=1.11.1 (funasr pairing floor; mismatch raises "'funasr-pipeline'
+  is not in the pipelines registry").
+- fastcluster>=1.3.0 (PyPI recommends for scipy>=1.15; 1.2.6 wheels fail with
+  numpy>=2).
+- scikit-learn has no upper bound but process/cluster.py:7 uses the private
+  API sklearn.cluster._kmeans.k_means.
+
+Conditional missing:
+- jieba — local/out_transcription.py:13, stage 8 only (default stop_stage=7;
+  header says "no ASR deps" so intentional but undocumented).
+- onnxruntime — only if vad.onnx: true (default False).
+- packaging — imported at import pyannote.audio; guaranteed transitively
+  (lightning / huggingface-hub).
+
+DO NOT install alongside it:
+- egs/3dspeaker/speaker-diarization/requirements.txt
+  (numpy==1.23.5, fastcluster==1.2.6, numba==0.56.2) — directly contradicts
+  requirements_diar.txt.
+- DiariZen/pyannote-audio (different package named pyannote.audio).
+
+System tools confirmed: ffmpeg, libsndfile1, perl (md-eval.pl present at
+egs/.../local/md-eval.pl, invoked by local/DER.py:87-90). Noted but missing
+from requirements header: wget (stage 1 download), torchrun (provided by pip
+torch).
+
+
+5. CONFIRMED WORKING (no issues)
+--------------------------------
+- bash -n run_audio.sh clean; all Python parses; all four conf/*.yaml parse.
+- parse_options.sh handles every documented flag, including boolean validation
+  for "--include_overlap true" and space-containing --gpus "0 1 2 3".
+- Option ordering in run_audio.sh correct: wav_list/json_dir/embs_dir/rttm_dir
+  computed AFTER . local/parse_options.sh, so --examples/--exp take effect.
+- --backend_conf accepted and routed by every recipe script; omitted ->
+  load_backend_config returns {} -> original pipeline (README section 6.1 claim).
+- Every flag run_audio.sh passes to each local/*.py exists in that script's
+  argparse (stages 2-8).
+- chunk {dur,step} loop logic identical between API and recipe (recipe rounds
+  to 2 decimals — cosmetic drift only).
+- All diar_cache.yaml model paths and the plda pair (xvec_transform.npz,
+  plda.npz) exist on disk; PLDA dims consistent (mean1 256, mean2 128,
+  lda 256x128, psi 128 -> lda_dim=128).
+- community-1 = WeSpeakerResNet34 256-d -> matches PLDA; segmentation =
+  PyanNet; Model.from_pretrained(..., subfolder=, strict=False) and
+  Inference(..., skip_aggregation=True) signatures match the local checkout.
+- vbx_core.py byte-identical to DiariZen VBx.py (header diff only).
+- redimnet2 repo layout (hubconf.py, redimnet2/redimnet2.py) matches
+  embedding.py:135-149; checkpoint contains required keys.
+- Spectral/pyannote_ahc/vbx argument sets match constructors exactly;
+  DEFAULT_CLUSTER == diar.yaml cluster args == both YAML files.
+- Stage graph coherent for both include_overlap values (intermediate RTTMs
+  stage 5, final stage 6, DER stage 7, ASR stage 8 out of default range).
+
+
+6. PROPOSED FIX PLAN (not yet applied)
+---------------------------------------
+F1. Install: add version fallback to pyannote-audio/pyproject.toml
+    ([tool.hatch.version] fallback_version = "...") or restore .git; document
+    in README install step.
+F2. VBx safety: dim-check in VBxCluster.__call__
+    (X.shape[1] != mean1.shape[0] -> clear error "use wespeaker_resnet34");
+    fix README:96 wording ("crashes", not "scores worse").
+F3. Recipe: fix HF guard at run_audio.sh:31 to also inspect backend_conf's
+    overlap.model (or default diar_backends.yaml to a local path); delete/ignore
+    stale segmentation.pkl when include_overlap=false; mkdir -p $exp before
+    stage 7; use `while IFS= read -r line` for refrttm.
+F4. Robustness: guard max([]) / empty timestamps in infer_diarization.py;
+    fix endwith -> endswith; pass speaker_num through cluster_for_short; README
+    note to clear exp/embs when vad:/chunk: change; --stage 5 --stop_stage 6 in
+    README:190.
+F5. requirements: apply pin floors above (torch/torchaudio/torchcodec matched
+    set, modelscope>=1.11.1, fastcluster>=1.3.0); optionally drop or better
+    comment the redundant pyannote block (lines 35-51); note jieba/onnxruntime
+    as conditional extras.
+F6. README: fix line 171 path, add diar_cache.yaml to layout, note examples/
+    must be created manually to skip stage 1.
+
+Status: AUDIT ONLY — no files modified except this report.

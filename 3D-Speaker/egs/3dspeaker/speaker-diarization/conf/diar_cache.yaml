@@ -1,0 +1,65 @@
+# Backend config using the models downloaded to /mnt/d/Research_Projects/LastDiar/cascade/cache
+# To switch a component: keep exactly ONE block per section uncommented.
+#
+#   python speakerlab/bin/infer_diarization.py --wav X.wav --out_dir out/ \
+#       --backend_conf egs/3dspeaker/speaker-diarization/conf/diar_cache.yaml
+#
+# All paths are local, so no HF token is needed.
+
+# ======================= VAD: choose one =======================
+vad:
+  name: fsmn
+  model_dir: /mnt/d/Research_Projects/LastDiar/cascade/cache/speech_fsmn_vad_zh-cn-16k-common-pytorch
+# vad:
+#   name: silero            # needs: pip install silero-vad (model is bundled in the package)
+#   threshold: 0.5
+
+# ======================= Embedding: choose one =======================
+# (1) CAM++
+embedding:
+  name: campplus
+  checkpoint: /mnt/d/Research_Projects/LastDiar/cascade/cache/speech_campplus_sv_zh-cn_16k-common/campplus_cn_common.bin
+
+# (2) ERes2NetV2
+# embedding:
+#   name: eres2netv2
+#   checkpoint: /mnt/d/Research_Projects/LastDiar/cascade/cache/speech_eres2netv2_sv_zh-cn_16k-common/pretrained_eres2netv2.ckpt
+
+# (3) ReDimNet2 (b6, trained on vb2+vox2+cnc2; "lm" = large-margin fine-tuned; "ptn" = pre-trained)
+# embedding:
+#   name: redimnet2
+#   repo_dir: /mnt/d/Research_Projects/LastDiar/cascade/redimnet2
+#   checkpoint: /mnt/d/Research_Projects/LastDiar/cascade/cache/redimnet2/b6-vb2-vox2-cnc2-lm/b6-vb2+vox2+cnc2_v0-lm.pt
+
+# (4) WeSpeaker ResNet34 (from community-1)
+# embedding:
+#   name: wespeaker_resnet34
+#   checkpoint: /mnt/d/Research_Projects/LastDiar/cascade/cache/speaker-diarization-community-1
+#   subfolder: embedding
+
+# ======================= Overlap detection (only with --include_overlap) =======================
+overlap:
+  name: pyannote
+  model: /mnt/d/Research_Projects/LastDiar/cascade/cache/speaker-diarization-community-1
+  subfolder: segmentation
+
+# ======================= Clustering: choose one =======================
+cluster:
+  name: spectral
+  args: {mer_cos: 0.8, min_num_spks: 1, max_num_spks: 15, min_cluster_size: 4, oracle_num: null, pval: 0.012}
+
+# cluster:
+#   name: pyannote_ahc
+#   args: {threshold: 0.7, method: centroid, min_cluster_size: 1}
+
+# VBx: use with embedding (4) WeSpeaker ResNet34, which the PLDA was trained for
+# cluster:
+#   name: vbx
+#   args:
+#     plda_dir: /mnt/d/Research_Projects/LastDiar/cascade/cache/speaker-diarization-community-1/plda
+#     ahc_threshold: 0.7
+#     Fa: 0.07
+#     Fb: 0.8
+
+# ReDimNet2 was trained on longer crops; if results are poor with 1.5 s windows, try:
+# chunk: {dur: 3.0, step: 1.5}

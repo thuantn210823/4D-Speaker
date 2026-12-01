@@ -1,0 +1,72 @@
+# Backend selection for the cascaded diarization pipeline.
+# Every section is optional; omitted sections keep the original 3D-Speaker behaviour
+# (FSMN VAD, CAM++ embedding, pyannote/segmentation-3.0 overlap, spectral clustering).
+#
+# Use with:
+#   python speakerlab/bin/infer_diarization.py --wav X --out_dir Y --backend_conf conf/diar_backends.yaml
+#   bash run_audio.sh --backend_conf conf/diar_backends.yaml
+#
+# Model paths are local. Do NOT put HF tokens in this file; if a hub download is needed, export HF_TOKEN.
+
+# ---------------- voice activity detection ----------------
+vad:
+  name: fsmn                  # original: FSMN VAD (modelscope). Optional local dir: model_dir: /models/fsmn_vad
+  # name: silero              # pip install silero-vad (load_silero_vad + get_speech_timestamps; model is bundled)
+  # onnx: false
+  # threshold: 0.5
+  # min_speech_duration_ms: 250
+  # min_silence_duration_ms: 100
+  # speech_pad_ms: 30
+
+# ---------------- speaker embedding ----------------
+embedding:
+  # --- 3D-Speaker models (fbank front-end). `checkpoint` is a local .pt/.bin/.ckpt; if omitted it is
+  #     downloaded from modelscope.
+  name: campplus              # campplus | campplus_vox | eres2net
+  # checkpoint: /models/campplus_cn_en_common.pt
+
+  # --- ReDimNet2 (raw waveform -> 192-d). Needs the local redimnet2 repo.
+  # name: redimnet2
+  # repo_dir: /path/to/cascade/redimnet2
+  # checkpoint: /models/redimnet2/b2-vox2-lm.pt     # {'model_config','state_dict'}; omit to download from GitHub Releases
+  # model_name: b2            # only used when checkpoint is omitted
+  # train_type: lm
+  # dataset: vox2
+  # l2_normalize: true
+
+  # --- WeSpeaker ResNet34 (pyannote format; the embedding VBx's PLDA was trained for)
+  # name: wespeaker_resnet34
+  # checkpoint: /models/pyannote/speaker-diarization-community-1   # local copy of the repo ...
+  # subfolder: embedding                                           # ... or a dir holding pytorch_model.bin (no subfolder)
+
+# ---------------- overlap detection ----------------
+overlap:
+  name: segmentation3         # original: pyannote/segmentation-3.0
+  # name: pyannote            # pyannote-audio community-1 segmentation
+  # model: /models/pyannote/speaker-diarization-community-1   # local path (no token needed) or HF id
+  # subfolder: segmentation
+
+# ---------------- clustering ----------------
+cluster:
+  name: spectral              # spectral | umap_hdbscan | AHC | pyannote_ahc | vbx
+  args:
+    mer_cos: 0.8
+    min_num_spks: 1
+    max_num_spks: 15
+    min_cluster_size: 4
+    oracle_num: null
+    pval: 0.012
+
+  # --- pyannote-audio agglomerative clustering
+  # name: pyannote_ahc
+  # args: {threshold: 0.7, method: centroid, min_cluster_size: 1, min_num_spks: 1, max_num_spks: 15}
+
+  # --- VBx (DiariZen implementation). plda_dir holds xvec_transform.npz and plda.npz
+  #     (e.g. <community-1>/plda). They match WeSpeaker ResNet34 embeddings: pair with
+  #     embedding.name = wespeaker_resnet34. ahc_threshold / Fa / Fb are starting values; tune them.
+  # name: vbx
+  # args: {plda_dir: /models/pyannote/speaker-diarization-community-1/plda, ahc_threshold: 0.7,
+  #        Fa: 0.07, Fb: 0.8, lda_dim: 128, max_iters: 20, min_num_spks: 1, max_num_spks: 15}
+
+# ---------------- windowing (optional) ----------------
+# chunk: {dur: 1.5, step: 0.75}    # ReDimNet2 was trained on ~6 s chunks; try a longer `dur`
