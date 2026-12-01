@@ -233,6 +233,46 @@ python speakerlab/bin/compute_der_pyannote.py --ref ref_dir/ --hyp out/ --collar
 A reference with no hypothesis counts as all missed; a hypothesis with no reference is ignored (both are warned).
 With one file on each side and different ids, the two are scored against each other.
 
+### 4.6 Combine several systems (DOVER-Lap)
+
+`speakerlab/bin/dover_lap_fusion.py` fuses the RTTMs of several systems (e.g. spectral, VBx and
+pyannote AHC runs, or different embeddings) with DOVER-Lap (Raj et al., SLT 2021). It maps all speaker labels to a
+common space and votes per region, so the output can contain overlapping speech. The code is copied from
+`dover-lap` into `speakerlab/dover_lap/` (Apache-2.0); its output was checked to be byte-identical to upstream
+on dover-lap's AMI example.
+
+Each `--hyps` entry is **one system**: a single `.rttm`, a directory of RTTMs (searched recursively) or a list
+file. `--out` ending in `.rttm` writes one RTTM; anything else is a directory with one `<id>.rttm` per recording.
+
+```bash
+# one recording, three systems
+python speakerlab/bin/dover_lap_fusion.py \
+    --hyps out_spectral/meeting.rttm out_vbx/meeting.rttm out_ahc/meeting.rttm --out fused/meeting.rttm
+
+# whole directories (recordings matched by id), then score
+python speakerlab/bin/dover_lap_fusion.py --hyps out_spectral/ out_vbx/ out_ahc/ --out out_fused/
+python speakerlab/bin/compute_der_pyannote.py --ref ref_dir/ --hyp out_fused/
+```
+
+| Option | Meaning |
+|---|---|
+| `--uri_from filename` | match recordings by RTTM file name instead of column 2 (for hypotheses with the id `default`) |
+| `--label_mapping greedy\|hungarian` | label mapping (default `greedy`) |
+| `--second_maximal` | extra greedy matching pass |
+| `--weight_type rank\|custom\|norm` | system weights; `rank` (default) uses `--dover_weight` (0.1) |
+| `--custom_weight w1 w2 ...` | one weight per `--hyps` entry, with `--weight_type custom` |
+| `--gaussian_filter_std` | smoothing before voting (default 0.5; about 0.1 for fast turn-taking) |
+| `--uem FILE` | trim all systems to these regions |
+| `--random_seed` | DOVER-Lap shuffles the system order per recording; fixed seed (0) gives repeatable output |
+
+Notes:
+- With **exactly 2 systems**, DOVER-Lap uses Hungarian mapping, which needs `pip install spy-der` (compiled from
+  source). Without it, greedy mapping is used and a warning is printed. 3 or more systems are usually better.
+- A recording missing from some systems is fused from the systems that have it (a warning is printed); if
+  only one system has it, that system's RTTM is copied.
+- With one file per system but different ids (e.g. `default` and `meeting`), they are fused as one recording.
+- The order of `--hyps` changes the random shuffle, so results can differ slightly between orders.
+
 ## 5. Switching components: quick recipes
 
 | Goal | Config |
@@ -288,6 +328,8 @@ speakerlab/diar_backends/
   vbx_core.py     VBx (copied from DiariZen, Apache-2.0)
 speakerlab/bin/infer_diarization.py         API + CLI (--backend_conf)
 speakerlab/bin/compute_der_pyannote.py      DER / MS / FA / SC with pyannote.metrics
+speakerlab/bin/dover_lap_fusion.py          DOVER-Lap fusion of several systems' RTTMs
+speakerlab/dover_lap/                       DOVER-Lap (copied from dover-lap, Apache-2.0)
 egs/3dspeaker/speaker-diarization/
   conf/diar_backends.yaml                   sample config
   conf/diar_cache.yaml                      config for the local cascade/cache models

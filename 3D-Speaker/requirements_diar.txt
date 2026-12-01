@@ -56,5 +56,12 @@ safetensors==0.8.0
 rich==15.0.0
 matplotlib==3.11.2
 
+# --- DOVER-Lap system fusion (speakerlab/bin/dover_lap_fusion.py; code vendored in speakerlab/dover_lap) ---
+intervaltree==3.2.1
+click==8.5.1
+# Optional: Hungarian label mapping (upstream default for exactly 2 systems; greedy is used without it).
+# Compiled from source (needs a C++ compiler):
+# spy-der==0.4.1
+
 # Conditional extras: jieba (stage 8 transcription only; also pulled in by funasr), onnxruntime (only with vad.onnx: true).
 # ReDimNet2 needs nothing beyond torch, torchaudio, numpy, scipy (its repo is added to sys.path via `repo_dir`).
