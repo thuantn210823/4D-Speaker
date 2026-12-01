@@ -260,7 +260,7 @@ python speakerlab/bin/compute_der_pyannote.py --ref ref_dir/ --hyp out_fused/
 | `--label_mapping greedy\|hungarian` | label mapping (default `greedy`) |
 | `--second_maximal` | extra greedy matching pass |
 | `--weight_type rank\|custom\|norm` | system weights; `rank` (default) uses `--dover_weight` (0.1) |
-| `--custom_weight w1 w2 ...` | one weight per `--hyps` entry, with `--weight_type custom` |
+| `--custom_weight w1 w2 ...` | one weight per `--hyps` entry (same order), with `--weight_type custom`; any positive scale, normalised to sum to 1 (voting counts speakers as the rounded sum of weights) |
 | `--gaussian_filter_std` | smoothing before voting (default 0.5; about 0.1 for fast turn-taking) |
 | `--uem FILE` | trim all systems to these regions |
 | `--random_seed` | DOVER-Lap shuffles the system order per recording; fixed seed (0) gives repeatable output |
@@ -271,7 +271,9 @@ Notes:
 - A recording missing from some systems is fused from the systems that have it (a warning is printed); if
   only one system has it, that system's RTTM is copied.
 - With one file per system but different ids (e.g. `default` and `meeting`), they are fused as one recording.
-- The order of `--hyps` changes the random shuffle, so results can differ slightly between orders.
+- DOVER-Lap shuffles the systems per recording, so the `--hyps` order and `--random_seed` mostly change only the
+  speaker label names. They can change the result only in rare ties. On dover-lap's AMI example, 3 orders and 3
+  seeds all gave identical segments and the same DER.
 
 ## 5. Switching components: quick recipes
 

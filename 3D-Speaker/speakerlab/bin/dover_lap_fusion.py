@@ -95,7 +95,10 @@ def combine_recording(turns_list, weights, uri, args):
         gaussian_filter_std=args.gaussian_filter_std,
     )
     if args.weight_type == 'custom':
-        kwargs['custom_weight'] = [weights[i] for i in order]
+        # Voting counts speakers per region as round(sum of weights), so weights must sum to 1.
+        # Normalise here (also when a recording is missing from some systems).
+        w = np.array([weights[i] for i in order], dtype=float)
+        kwargs['custom_weight'] = list(w / w.sum())
     return DOVERLap.combine_turns_list(turns_list, uri, **kwargs)
 
 
@@ -129,6 +132,8 @@ def main():
     if args.weight_type == 'custom':
         if not args.custom_weight or len(args.custom_weight) != len(args.hyps):
             sys.exit("[ERROR] --weight_type custom needs one --custom_weight per --hyps entry")
+        if any(w <= 0 for w in args.custom_weight):
+            sys.exit("[ERROR] --custom_weight values must be > 0")
     random.seed(args.random_seed)
     np.random.seed(args.random_seed)
 

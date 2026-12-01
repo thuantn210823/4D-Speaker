@@ -60,6 +60,14 @@ class FsmnVAD(VAD):
         return self._to_seconds(self.pipeline(wav[0]))
 
     def from_file(self, path):
+        # 16 kHz files: pass the path as the original recipe did. Other rates (e.g. 8 kHz): resample first.
+        try:
+            import soundfile as sf
+            fs = sf.info(path).samplerate
+        except Exception:
+            fs = None
+        if fs is not None and fs != FS:
+            return self(load_audio(path, obj_fs=FS))
         return self._to_seconds(self.pipeline(path))
 
 
