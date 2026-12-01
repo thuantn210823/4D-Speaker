@@ -3,7 +3,7 @@
 
 DOVER-Lap (Raj et al., SLT 2021) maps the speaker labels of all systems to a common label space and then
 votes per region, so it can produce overlapping speech in the output. The implementation is copied from
-https://github.com/desh2608/dover-lap into speakerlab/dover_lap (Apache-2.0).
+https://github.com/desh2608/dover-lap into speakerlab/dover_lap (MIT license).
 
 Each --hyps entry is ONE system, given as:
   * a single .rttm file (one or more recordings),

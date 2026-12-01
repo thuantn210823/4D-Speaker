@@ -1,6 +1,6 @@
 # DOVER-Lap (vendored)
 
-Copied from https://github.com/desh2608/dover-lap (version 1.3.2), Apache-2.0 (see `LICENSE`).
+Copied from https://github.com/desh2608/dover-lap (version 1.3.2), MIT license (see `LICENSE`; upstream `setup.py` metadata says Apache-2.0, the LICENSE file is MIT).
 
 Raj, D., García-Perera, L.P., Huang, Z., Watanabe, S., Povey, D., Stolcke, A., Khudanpur, S.
 "DOVER-Lap: A Method for Combining Overlap-aware Diarization Outputs", IEEE SLT 2021.

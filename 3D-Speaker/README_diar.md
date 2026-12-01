@@ -61,6 +61,25 @@ embedding:
 If `checkpoint` is omitted for ReDimNet2, weights are fetched from its GitHub release
 (`{model_name}-{dataset}-{train_type}.pt`, defaults `b2`/`vox2`/`lm`). For offline use, pass a local file.
 
+**Your own CAM++ (or ERes2Net) checkpoint.** Keep `name: campplus` and point `checkpoint` at your file:
+
+```yaml
+embedding:
+  name: campplus
+  checkpoint: checkpoint_path.ckpt
+  # args: {embedding_size: 192}    # only if your model is not 192-d
+```
+
+- Accepted formats:
+  - a plain state_dict (the released `.pt` / `.bin` files load exactly as before);
+  - a wrapped checkpoint such as a PyTorch Lightning `.ckpt`.
+- In a wrapped checkpoint, the weights are read from `state_dict` (or `model`), and the `embedding_model.` / `module.` / `backbone.` prefix is stripped. Other keys (e.g. `classifier.*`) are ignored.
+- A Lightning `.ckpt` also stores Python config objects. It is then loaded with `weights_only=False`, so only use checkpoints you trust.
+- The load is strict: a wrong architecture or `embedding_size` stops with an error.
+- The model must use the same front-end as 3D-Speaker: 80-dim fbank, 16 kHz, mean normalisation.
+- A fine-tuned model gives a different cosine-score range. Re-tune cosine thresholds: `mer_cos`, the `AHC` `fix_cos_thr`, and the `pyannote_ahc` `threshold`.
+- After switching models, delete the recipe's cached `embeddings/` folder.
+
 ### Overlap detection (`overlap.name`, used with `--include_overlap`)
 
 Overlap detection is **off by default**. Enable it with `--include_overlap` (CLI), `include_overlap=True`
@@ -109,6 +128,8 @@ cluster:
 **VBx pairing:** the PLDA files are trained for WeSpeaker ResNet34 embeddings. Use
 `embedding.name: wespeaker_resnet34` with `vbx`. With any other embedding the dimensions differ
 (PLDA expects 256-d) and `vbx` stops with an error. Change `embedding` and `cluster` together. `ahc_threshold`, `Fa`, `Fb` are starting values; tune them on your data.
+`loop_prob` (default 0) > 0 turns on the HMM (speaker-change penalty over consecutive windows), e.g. 0.5-0.9.
+To refine an existing result with VB-HMM instead, see [4.7](#47-refine-a-result-with-vb-hmm-vbx_refinepy).
 
 ### Windowing (optional)
 
@@ -238,7 +259,7 @@ With one file on each side and different ids, the two are scored against each ot
 `speakerlab/bin/dover_lap_fusion.py` fuses the RTTMs of several systems (e.g. spectral, VBx and
 pyannote AHC runs, or different embeddings) with DOVER-Lap (Raj et al., SLT 2021). It maps all speaker labels to a
 common space and votes per region, so the output can contain overlapping speech. The code is copied from
-`dover-lap` into `speakerlab/dover_lap/` (Apache-2.0); its output was checked to be byte-identical to upstream
+`dover-lap` into `speakerlab/dover_lap/` (MIT); its output was checked to be byte-identical to upstream
 on dover-lap's AMI example.
 
 Each `--hyps` entry is **one system**: a single `.rttm`, a directory of RTTMs (searched recursively) or a list
@@ -274,6 +295,106 @@ Notes:
 - DOVER-Lap shuffles the systems per recording, so the `--hyps` order and `--random_seed` mostly change only the
   speaker label names. They can change the result only in rare ties. On dover-lap's AMI example, 3 orders and 3
   seeds all gave identical segments and the same DER.
+
+### 4.7 Refine a result with VB-HMM (`vbx_refine.py`)
+
+VB-HMM (VBx, Landini et al. 2022) can start from the speaker labels of **any** system (spectral, `vbx`, a
+DOVER-Lap fusion, ...) and correct them:
+1. The input RTTM gives the speech regions and the starting speaker of each window.
+2. Embeddings are extracted on short sliding windows (about 1.5 s every 0.25 s) inside those regions.
+3. VBx re-estimates each speaker model with a PLDA and re-assigns every window. Its HMM penalises speaker
+   changes (`--loopP`), which smooths fragmented turns and gives about 0.25 s boundaries.
+
+It mainly reduces speaker confusion and short spurious turns.
+
+Limits:
+- It **cannot add a speaker**. It can drop one (`--Fb`).
+- It does not change the speech regions, so missed speech and false alarms stay as in the input.
+- VBx gives one speaker per window. With `--keep_overlap` (default), the overlapped speech of the input is put back
+  afterwards; the speakers there are mapped to the refined labels.
+
+The **embedding and its PLDA must match**:
+
+| `--xvector` | Embedding + PLDA | Audio |
+|---|---|---|
+| `wespeaker_resnet34` (default) | WeSpeaker ResNet34 + PLDA of `pyannote/speaker-diarization-community-1` | 16 kHz (other rates are resampled) |
+| `but_resnet101` | BUT ResNet101 x-vectors + BUT PLDA (models from the BUT VBx repo) | native 16 kHz **and 8 kHz** models |
+
+**Default (WeSpeaker ResNet34)**, with the local community-1 copy (`cascade/cache/speaker-diarization-community-1`):
+
+```bash
+C1=/models/speaker-diarization-community-1
+# one recording
+python speakerlab/bin/vbx_refine.py --wav a.wav --init_rttm out_spectral/a.rttm --out out_refined/a.rttm \
+    --emb_checkpoint $C1 --emb_subfolder embedding --plda_dir $C1/plda
+# whole directory (recordings matched by id), then score
+python speakerlab/bin/vbx_refine.py --wav wavs/ --init_rttm out_spectral/ --out out_refined/ \
+    --emb_checkpoint $C1 --plda_dir $C1/plda --device cuda
+python speakerlab/bin/compute_der_pyannote.py --ref ref_dir/ --hyp out_refined/
+```
+
+You can chain it with fusion: `dover_lap_fusion.py` → `vbx_refine.py --init_rttm out_fused/` → score.
+
+**Switching to BUT ResNet101**
+
+1. **Get the models.** They are not part of this repo (374 MB). They are in the BUT VBx repo
+   (`https://github.com/BUTSpeechFIT/VBx`, the local copy is `cascade/VBHMM`) under `VBx/models/`:
+   ```
+   ResNet101_16kHz/  nnet/final.onnx  nnet/raw_81.pth.zip.part*   transform.h5  plda
+   ResNet101_8kHz/   nnet/final.onnx  nnet/raw_195.pth.zip.part*  transform.h5  plda
+   ```
+   For the ONNX backend, the server only needs `nnet/final.onnx`, `transform.h5` and `plda` of each rate.
+2. **Install** `h5py` (to read `transform.h5`) and, for the ONNX backend, `onnxruntime`
+   (`onnxruntime-gpu` for CUDA). Both are in the optional section of `requirements_diar.txt`.
+3. **Run:**
+   ```bash
+   # --model_dir: one rate folder, or the parent `models/` folder (the 8 kHz model is then used for audio
+   # at <= 8 kHz, the 16 kHz model otherwise)
+   python speakerlab/bin/vbx_refine.py --wav wavs/ --init_rttm out_spectral/ --out out_refined/ \
+       --xvector but_resnet101 --model_dir /path/VBHMM/VBx/models
+   ```
+4. **Optional, PyTorch checkpoint instead of ONNX** (same embeddings; ONNX and PyTorch matched within 1e-6 in
+   our test). Join and unzip the split checkpoint once, then add `--but_backend pytorch`:
+   ```bash
+   cd /path/VBHMM/VBx/models/ResNet101_16kHz/nnet && cat raw_81.pth.zip.part* > raw_81.pth.zip && unzip raw_81.pth.zip
+   cd /path/VBHMM/VBx/models/ResNet101_8kHz/nnet  && cat raw_195.pth.zip.part* > raw_195.pth.zip && unzip raw_195.pth.zip
+   python speakerlab/bin/vbx_refine.py ... --xvector but_resnet101 --model_dir /path/VBHMM/VBx/models --but_backend pytorch
+   ```
+   The `raw_*.pth` file in `nnet/` is found automatically.
+
+8 kHz audio: with `but_resnet101` and the parent `models/` folder, 8 kHz files use the native 8 kHz model.
+With `wespeaker_resnet34` they are upsampled to 16 kHz.
+
+**Parameters**
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--loopP` | 0.9 (wespeaker), 0.99 (BUT) | probability of keeping the same speaker from one window to the next; higher = smoother, fewer short turns. 0 = no HMM (plain VB clustering) |
+| `--Fa` | 0.07 (wespeaker), 0.3 (BUT) | scale of the acoustic evidence; higher = moves further from the input labels |
+| `--Fb` | 0.8 (wespeaker), 17 (BUT) | speaker regularisation; higher = more speakers are dropped |
+| `--init_smoothing` | 7.0 | how strongly the input labels are trusted at the start |
+| `--lda_dim` | 128 | PLDA dimensions used |
+| `--max_iters` | 40 | VB iterations |
+| `--win`, `--step` | 1.5, 0.25 | window and step in seconds (wespeaker only; BUT is fixed at 1.44 / 0.24 s) |
+| `--keep_overlap` / `--no_keep_overlap` | on | put back the input's overlapped speech |
+| `--uri_from filename` | | match recordings by RTTM file name instead of column 2 |
+
+Tuning notes:
+- The wespeaker defaults use community-1's `Fa`/`Fb`. That pipeline does not use the HMM, so `loopP` = 0.9 is
+  only a starting value. Tune `loopP`, `Fa` and `Fb` on a dev set with `compute_der_pyannote.py`.
+- BUT published values with oracle VAD (from their run scripts): `run_example.sh` uses `Fa=0.3, Fb=17, loopP=0.99`;
+  CALLHOME `Fa=0.4, Fb=17, loopP=0.40`; AMI `Fa=0.4, Fb=64, loopP=0.65`.
+- If refinement makes a result worse, the input was probably already better than what the embedding/PLDA can
+  support (e.g. a strong fine-tuned CAM++). Try a lower `--Fa`, or keep the input.
+
+Checked here:
+- The BUT x-vector extraction gives the same vectors and window times as BUT's `predict.py` on its example
+  (1025 windows, max difference 1e-6). The ONNX and PyTorch backends agree.
+- The windowing and merging steps are lossless: without the VB step, the output DER equals the input DER.
+- VBx with the HMM recovers the true labels on synthetic data.
+
+Not yet run here: the WeSpeaker ResNet34 path end to end (it needs `pyannote.audio`), and BUT's `transform.h5`
+reading (it needs `h5py`). Run one file and check its DER first.
 
 ## 5. Switching components: quick recipes
 
@@ -327,11 +448,13 @@ speakerlab/diar_backends/
   embedding.py    build_embedder()          campplus / eres2net / redimnet2 / wespeaker_resnet34
   overlap.py      build_overlap_detector()  segmentation3 / pyannote
   clustering.py   build_clustering()        spectral / umap_hdbscan / AHC / pyannote_ahc / vbx
-  vbx_core.py     VBx (copied from DiariZen, Apache-2.0)
+  vbx_core.py     VBx (copied from DiariZen, Apache-2.0; HMM forward-backward added from BUT VBx)
 speakerlab/bin/infer_diarization.py         API + CLI (--backend_conf)
 speakerlab/bin/compute_der_pyannote.py      DER / MS / FA / SC with pyannote.metrics
 speakerlab/bin/dover_lap_fusion.py          DOVER-Lap fusion of several systems' RTTMs
-speakerlab/dover_lap/                       DOVER-Lap (copied from dover-lap, Apache-2.0)
+speakerlab/bin/vbx_refine.py                VB-HMM refinement of any RTTM
+speakerlab/dover_lap/                       DOVER-Lap (copied from dover-lap, MIT)
+speakerlab/vbhmm/                           BUT ResNet101 x-vectors + PLDA reader (copied from BUT VBx, Apache-2.0)
 egs/3dspeaker/speaker-diarization/
   conf/diar_backends.yaml                   sample config
   conf/diar_cache.yaml                      config for the local cascade/cache models

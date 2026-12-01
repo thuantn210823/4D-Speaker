@@ -108,6 +108,29 @@ def _resolve_token(conf, token):
     return token or conf.get('hf_token') or os.environ.get('HF_TOKEN')
 
 
+_CKPT_PREFIXES = ('embedding_model.', 'module.', 'backbone.')
+
+
+def _load_state_dict(path):
+    """Load model weights from a plain state_dict (.pt/.bin, as released by 3D-Speaker) or from a
+    wrapped training checkpoint, e.g. a PyTorch Lightning .ckpt:
+    {'state_dict': {'embedding_model.*', 'classifier.*'}, 'hyper_parameters': ...}.
+    Keys with a known prefix are kept and the prefix is stripped; the rest (e.g. classifier) is dropped."""
+    try:
+        sd = torch.load(path, map_location='cpu', weights_only=True)
+    except Exception:
+        # Lightning checkpoints may pickle config objects; only load files you trust.
+        print("[INFO] %s: not a plain weights file, loading it with weights_only=False" % path)
+        sd = torch.load(path, map_location='cpu', weights_only=False)
+    for key in ('state_dict', 'model'):
+        if isinstance(sd, dict) and isinstance(sd.get(key), dict):
+            sd = sd[key]
+    for prefix in _CKPT_PREFIXES:
+        if any(k.startswith(prefix) for k in sd):
+            sd = {k[len(prefix):]: v for k, v in sd.items() if k.startswith(prefix)}
+    return sd
+
+
 def _build_fbank_embedder(name, conf, device, cache_dir):
     model_conf, model_id, revision, ckpt_name = _FBANK_MODELS[name]
     model_conf = {'obj': model_conf['obj'], 'args': {**model_conf['args'], **conf.get('args', {})}}
@@ -118,7 +141,7 @@ def _build_fbank_embedder(name, conf, device, cache_dir):
     cfg = Config({'feature_extractor': _FBANK, 'embedding_model': model_conf})
     feature_extractor = build('feature_extractor', cfg)
     model = build('embedding_model', cfg)
-    model.load_state_dict(torch.load(ckpt, map_location='cpu'))
+    model.load_state_dict(_load_state_dict(ckpt))  # strict: a wrong architecture/size still fails
     return FbankEmbedder(feature_extractor, model, device)
 
 

@@ -125,6 +125,39 @@ def VBx(X, Phi, loopProb=0.9, Fa=1.0, Fb=1.0, pi=10, gamma=None, maxIters=10,
             break
     return (gamma, pi, Li) + ((alpha, invL) if return_model else ())
 
+def forward_backward(lls, tr, ip):
+    """HMM forward-backward, copied from BUTSpeechFIT/VBx (VBx/VBx.py); missing in the DiariZen copy,
+    which only ran VBx with loopProb=0. Needed whenever loopProb > 0.
+    Inputs:
+        lls - matrix of per-frame log HMM state output probabilities
+        tr  - transition probability matrix
+        ip  - vector of initial state probabilities (i.e. starting in the state)
+    Outputs:
+        pi  - matrix of per-frame state occupation posteriors
+        tll - total (forward) log-likelihood
+        lfw - log forward probabilities
+        lbw - log backward probabilities
+    """
+    eps = 1e-8
+    ltr = np.log(tr + eps)
+    lfw = np.empty_like(lls)
+    lbw = np.empty_like(lls)
+    lfw[:] = -np.inf
+    lbw[:] = -np.inf
+    lfw[0] = lls[0] + np.log(ip + eps)
+    lbw[-1] = 0.0
+
+    for ii in range(1, len(lls)):
+        lfw[ii] = lls[ii] + logsumexp(lfw[ii-1] + ltr.T, axis=1)
+
+    for ii in reversed(range(len(lls)-1)):
+        lbw[ii] = logsumexp(ltr + lls[ii+1] + lbw[ii+1], axis=1)
+
+    tll = logsumexp(lfw[-1], axis=0)
+    pi = np.exp(lfw + lbw - tll)
+    return pi, tll, lfw, lbw
+
+
 def cluster_vbx(ahc_init, fea, Phi, Fa, Fb, loopProb=0.0, maxIters=20, init_smoothing=7.0):
     """ahc_init (T x N_clusters) """
     qinit = np.zeros((len(ahc_init), ahc_init.max() + 1))

@@ -63,5 +63,11 @@ click==8.5.1
 # Compiled from source (needs a C++ compiler):
 # spy-der==0.4.1
 
+# --- optional: VB-HMM refinement with BUT ResNet101 (vbx_refine.py --xvector but_resnet101) ---
+# The default `--xvector wespeaker_resnet34` needs nothing extra. Not in constraints_diar.txt; uncomment to use
+# (onnxruntime 1.24.4 was used for the parity test; use onnxruntime-gpu for CUDA):
+# h5py==3.16.0
+# onnxruntime==1.24.4
+
 # Conditional extras: jieba (stage 8 transcription only; also pulled in by funasr), onnxruntime (only with vad.onnx: true).
 # ReDimNet2 needs nothing beyond torch, torchaudio, numpy, scipy (its repo is added to sys.path via `repo_dir`).

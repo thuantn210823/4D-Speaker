@@ -24,6 +24,9 @@ embedding:
   #     downloaded from modelscope.
   name: campplus              # campplus | campplus_vox | eres2net
   # checkpoint: /models/campplus_cn_en_common.pt
+  # Own fine-tuned CAM++ (plain state_dict or PyTorch Lightning .ckpt with `embedding_model.` keys):
+  # checkpoint: /home/voice/code/thangtb3/SV/sv_thuan/sv_model_227313.ckpt
+  # args: {embedding_size: 192}     # only if your model differs from the default (campplus: 192)
 
   # --- ReDimNet2 (raw waveform -> 192-d). Needs the local redimnet2 repo.
   # name: redimnet2
@@ -67,6 +70,7 @@ cluster:
   # name: vbx
   # args: {plda_dir: /models/pyannote/speaker-diarization-community-1/plda, ahc_threshold: 0.7,
   #        Fa: 0.07, Fb: 0.8, lda_dim: 128, max_iters: 20, min_num_spks: 1, max_num_spks: 15}
+  #   loop_prob: 0 (default) = plain VB clustering; > 0 (e.g. 0.5-0.9) enables the HMM speaker-change penalty.
 
 # ---------------- windowing (optional) ----------------
 # chunk: {dur: 1.5, step: 0.75}    # ReDimNet2 was trained on ~6 s chunks; try a longer `dur`
