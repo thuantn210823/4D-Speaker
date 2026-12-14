@@ -1,0 +1,19 @@
+# Whisper large-v3-turbo, HF format, weights overridden by a fine-tuned checkpoint
+_target_: src.models.whisper_hf.WhisperHF
+name: whisper-large-v3-turbo-ft
+
+pretrained_dir: /home/voice/code/thuantn3/Whisper/whiper-large-v3-turbo
+ckpt_path: /home/voice/code/thuantn3/Whisper/last_final.ckpt   # null = use pretrained weights only
+ckpt_strip_prefixes: ["model.", "module.", "whisper."]          # tried in order on state_dict keys
+strict: false                                                   # report missing/unexpected keys instead of failing
+
+device: cuda
+dtype: float16             # float16 | bfloat16 | float32
+batch_size: 16
+
+generate:
+  language: vi
+  task: transcribe
+  num_beams: 1
+  max_new_tokens: 440
+  no_repeat_ngram_size: 0

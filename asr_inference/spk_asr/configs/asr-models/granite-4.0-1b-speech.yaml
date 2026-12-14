@@ -1,0 +1,4 @@
+# Base IBM model — officially EN/FR/DE/ES/PT/JA, NOT Vietnamese (baseline only)
+defaults: [_granite, _self_]
+name: granite-4.0-1b-speech
+model_path: /home/voice/data/voice/voice-models/granite-4.0-1b-speech

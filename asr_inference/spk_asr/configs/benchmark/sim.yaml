@@ -1,0 +1,10 @@
+# Simulated datasets in LastDiar/simulated_data/out/<dataset>/{wavs,rttm,stm,rttm-<system>}
+root: /home/voice/code/thuantn3/LastDiar/simulated_data/out
+dataset: sim_aishell4_3to5spk_small
+name: ${.dataset}
+dir: ${.root}/${.dataset}
+audio_dir: ${.dir}/wavs
+rttm_dir: ${.dir}/rttm          # GT diarization
+ref_stm_dir: ${.dir}/stm        # GT transcripts (per-file STM)
+audio_ext: .wav
+language: vi                    # simulated data uses Vietnamese speech (name = AISHELL-4 meeting layout)

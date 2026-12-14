@@ -1,0 +1,6 @@
+# Fine-tuned Granite Speech 5.0 (Granite_speech_context, g5_l1/final)
+defaults: [_granite, _self_]
+name: granite-5-final
+model_path: /home/voice/data/code/VDT_02/datlv15/Granite_speech_context/outputs/g5_l1/final
+# prompt: inherited from _granite.yaml unless set here. MUST equal the training prompt, e.g.
+# prompt: "<|audio|>..."

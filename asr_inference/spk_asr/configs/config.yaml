@@ -1,0 +1,79 @@
+# Speaker-attributed ASR: RTTM segments -> ASR -> STM -> metrics (DER, cpWER, tcpWER)
+defaults:
+  - benchmark: viettin-close
+  - asr-models@asr: whisper-large-v3-turbo   # swap: python run_asr.py asr-models@asr=granite-speech-5.0-2b
+  - _self_
+
+approach: A3                  # overlap handling after ASR (same code as run_overlap_bench.py):
+                              #   A1 keep | A2 duplicated head/tail overlap -> drop the shorter segment
+                              #   A3 duplicated -> delete only the repeated words (boundaries kept)
+                              #   custom = use segment.overlap.* below
+match:                        # fuzzy duplicate detection used by A2/A3
+  slack_words: 2
+  max_edit: 1                 # syllables match if equal / equal without diacritics / <= 1 char edit (tám~tán)
+  min_len: 3
+  min_matched: 2
+  threshold: 0.5
+  extend_to_edge: true
+
+data:
+  audio_dir: ${benchmark.audio_dir}
+  rttm_name: gt                       # gt | nemotron | pyannote | ... -> <benchmark.dir>/rttm-<name> | absolute path
+  rttm_dir: ${diar_dir:${benchmark.dir},${benchmark.rttm_dir},${data.rttm_name}}
+  audio_ext: ${benchmark.audio_ext}
+  files: null                         # list of uttids; null = all
+  sample_rate: 16000
+  # Single-file mode: set BOTH to files -> audio_dir / rttm_dir are ignored; uttid = audio file stem
+  #   python run_asr.py data.wav=/x/meeting1.wav data.rttm=/y/meeting1_dover.rttm data.rttm_name=dover ...
+  wav: null
+  rttm: null
+
+segment:
+  overlap:                    # used only when approach=custom: remove cross-speaker overlap
+    enabled: true
+    dominance: local          # local = longer of the 2 overlapping segments wins | global = speaker with more total talk
+    backchannel_max_dur: 1.0  # minor segment <= this (s) ...
+    backchannel_cover: 0.8    # ... and >= 80% covered by the other speaker -> dropped as backchannel
+    min_keep: 0.3             # after cutting the overlap out, drop leftovers shorter than this (s)
+    partial: text_check       # partial overlap A[1,3]/B[2,4]: text_check = decode both, then compare end of A
+                              #   with start of B; trim = cut the overlap out of the minor speaker before decoding
+    dup_threshold: 0.5        # share of overlap words that must match to call it the same content
+    dup_slack_words: 2        # extra words looked at around the estimated overlap
+    dup_action: drop_segment  # same content -> drop_segment (minor speaker's whole segment) | drop_words (only the repeated words)
+    save_rttm: true           # write the resolved segments to <stm_dir>/_rttm_resolved/*.rttm
+  merge_gap: 2.0              # merge same-speaker segments whose silence gap is < 2 s ...
+  merge_max_dur: 15.0         # ... as long as the merged segment is <= 15 s
+  merge_across_others: false  # false = never merge over another speaker's turn inside the gap
+  max_dur: 30.0               # any segment still longer than this is split (Whisper window)
+  min_dur: 0.3                # segments shorter than this (s, after merge/split) are handled by short_action:
+  short_action: placeholder   #   placeholder = not decoded, text = short_text | drop = removed from the output
+                              #   | decode = decoded like the others (min_dur ignored)
+  short_text: "[tiếng nói ngắn]"   # placeholder text ("[...]" is removed by eval normalization)
+  pad: 0.0
+
+output:
+  root: outputs/${benchmark.name}
+  stm_dir: ${output.root}/stm/${asr.name}__diar-${data.rttm_name}__${approach}   # hypothesis STMs
+  channel: "1"
+  write_empty: false
+  overwrite: false
+
+eval:
+  enabled: true                 # run metrics right after ASR
+  ref_stm: ${output.root}/ref.stm
+  results_dir: ${output.root}/results
+  tcpwer_collar: 5.0            # seconds (MeetEval default used in CHiME/NOTSOFAR papers)
+  der_collar: 0.0
+  normalize:                    # Vietnamese ASR norm, applied to BOTH ref and hyp before WER
+    unicode_nfc: true           # unify composed/decomposed Unicode (same-looking chars, different bytes)
+    remove_tags: true           # drop [noise], <unk>, (laugh)...
+    lowercase: true             # viết thường
+    remove_punct: true          # bỏ dấu câu  . , ? ! : ; " - ...
+    tone_style: old             # thống nhất vị trí dấu thanh: old = hòa/khỏe/thủy, new = hoà/khoẻ/thuỷ, none
+    remove_diacritics: false    # true = bỏ cả dấu thanh/mũ (tiếng Việt không dấu, đ->d) — thường KHÔNG dùng
+
+hydra:
+  run:
+    dir: ${output.root}/hydra/${now:%Y-%m-%d_%H-%M-%S}_${asr.name}
+  job:
+    chdir: false

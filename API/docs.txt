@@ -1,0 +1,6 @@
+/v1/sync/do-voice2text_meeting_note
+default nó là drz dover + asr dedup của thuận
+model default là cohere
+cohere có sẵn norm text nên k cần chạy qua norm_text(bacninh) nữa ạ
+full seq:
+voice2text_meeting_note | vad(silero)-drz(dover)-simple(drz_merge)-asr(cohere)-norm_text-simple(overlap_dedup)-simple(text_merge)-out_drz

@@ -1,0 +1,40 @@
+# Overlap-handling benchmark: methods A1/A2/A3 x ASR models M1..M4, on system diarization segments.
+#   python run_overlap_bench.py asr-models@asr=whisper-large-v3-turbo        # decode + score one model
+#   python run_overlap_bench.py bench.stage=report                            # rebuild tables only
+defaults:
+  - config
+  - override benchmark: sim
+  - _self_
+
+bench:
+  root: /home/voice/code/thuantn3/LastDiar/simulated_data/out
+  datasets: [sim_aishell4_3to5spk_small, sim_aishell4_5to8spk_small]
+  diar: ere_nemo_redi_weight                 # segments for ASR + overlap detection: <dataset>/rttm-<diar>
+  out_root: outputs/overlap_bench
+  overlap_pad: 0.0                           # widen overlap regions by this (s) for the overlap-only table
+  stage: all                                 # all = decode (needs asr) + overlap methods + score + report | report
+  models:                                    # column id -> asr.name (order = column order)
+    M1: whisper-large-v3-turbo-ft
+    M2: lightspeech-offline-60000h
+    M3: granite-5-final
+    M4: granite-4
+    M5: cohere-transcribe-2.0
+  methods:
+    A1: keep            # STM unchanged
+    A2: drop_segment    # duplicated content -> drop the shorter (less-talking) segment
+    A3: drop_words      # duplicated content -> delete repeated words in the shorter segment, keep boundaries
+  match: ${match}       # fuzzy duplicate detection: shared with run_asr (config.yaml `match`)
+
+approach: A1            # the benchmark decodes raw (A1) and derives A2/A3 itself
+
+segment:
+  overlap:
+    enabled: false      # no pre-decode overlap resolution: A1 must be the raw decoding
+
+output:
+  root: ${bench.out_root}/${benchmark.name}
+  stm_dir: ${output.root}/stm/${asr.name}/A1
+
+hydra:
+  run:
+    dir: ${bench.out_root}/hydra/${now:%Y-%m-%d_%H-%M-%S}

@@ -1,0 +1,6 @@
+# Same model without the fine-tuned checkpoint (baseline for comparison)
+defaults:
+  - whisper-large-v3-turbo
+  - _self_
+name: whisper-large-v3-turbo-base
+ckpt_path: null

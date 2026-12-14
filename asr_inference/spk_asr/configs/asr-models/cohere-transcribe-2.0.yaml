@@ -1,0 +1,10 @@
+# Cohere Transcribe 2.0 (cohere_asr_v2) — needs transformers >= 5.27 (same env as Qwen_omni_speech/tools/infer_cohere.py)
+_target_: src.models.cohere_transcribe.CohereTranscribe
+name: cohere-transcribe-2.0
+model_path: /home/voice/data/voice/voice-models/cohere-transcribe-2.0
+language: vi                 # overridden by benchmark.language; "none" = auto-detect
+transcript_mode: verbatim    # verbatim | clean (model option)
+device: cuda:0
+dtype: bfloat16
+batch_size: 32
+max_new_tokens: 448

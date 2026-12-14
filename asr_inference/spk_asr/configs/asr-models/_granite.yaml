@@ -1,0 +1,12 @@
+# shared defaults for Granite Speech (transformers >= 4.52.1)
+_target_: src.models.granite_speech.GraniteSpeech
+device: cuda
+dtype: bfloat16
+batch_size: 8
+base_model: null            # only needed if model_path is a LoRA/PEFT adapter whose config has no usable base path
+prompt: "<|audio|>can you transcribe the speech into a written format?"
+system_prompt: null         # null = chat template default
+generate:
+  max_new_tokens: 200
+  do_sample: false
+  num_beams: 1

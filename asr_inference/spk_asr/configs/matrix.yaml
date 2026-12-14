@@ -1,0 +1,23 @@
+# Many datasets x diarization systems x ONE ASR model (model loaded once). Run one ASR per call,
+# or several with -m:  python run_matrix.py -m asr-models@asr=whisper-large-v3-turbo-base,granite-speech-5.0-2b
+defaults:
+  - config
+  - override benchmark: sim
+  - _self_
+
+matrix:
+  root: /home/voice/code/thuantn3/LastDiar/simulated_data/out
+  datasets: [sim_aishell4_3to5spk_small, sim_aishell4_5to8spk_small]
+  diar: [gt, nemotron, pyannote, redimnet2, ere_nemo_redi_weight]   # gt = oracle segments (upper bound)
+  languages: {}        # substring of dataset name -> language override; default = benchmark.language (vi)
+  out_root: outputs/matrix
+  eval: true
+
+output:
+  root: ${matrix.out_root}/${benchmark.name}
+
+hydra:
+  run:
+    dir: ${matrix.out_root}/hydra/${now:%Y-%m-%d_%H-%M-%S}_${asr.name}
+  sweep:
+    dir: ${matrix.out_root}/hydra/${now:%Y-%m-%d_%H-%M-%S}

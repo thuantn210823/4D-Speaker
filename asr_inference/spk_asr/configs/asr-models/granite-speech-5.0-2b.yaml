@@ -1,0 +1,5 @@
+# Base IBM model — officially EN/FR/DE/ES/PT/JA (+ EN->IT/ZH AST), NOT Vietnamese; segments <= ~2 min
+defaults: [_granite, _self_]
+name: granite-speech-5.0-2b
+model_path: /home/voice/data/voice/granite-speech-5.0-2b
+prompt: "<|audio|>transcribe the speech with proper punctuation and capitalization."

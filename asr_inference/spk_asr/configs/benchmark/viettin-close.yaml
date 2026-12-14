@@ -1,0 +1,10 @@
+# Viettin-close benchmark (41 recordings)
+name: viettin-close
+audio_dir: /home/voice/data/code/VDT_02/baottn/bench_extracted/bench/audio_split
+rttm_dir: /home/voice/data/code/VDT_02/datlv15/spk_eval/rttm          # GT diarization (oracle segments for ASR)
+ref_labels_dir: /home/voice/data/code/VDT_02/datlv15/spk_eval/labels  # GT transcripts: "<start>\t<end>\t<SPK>: <text>"
+ref_labels_glob: "*_label.txt"   # file name -> uttid by removing ref_labels_suffix
+ref_labels_suffix: "_label"
+audio_ext: .wav
+dir: /home/voice/code/thuantn3/LastDiar/simulated_data/out/viettin-close   # system RTTMs: <dir>/rttm-<name>
+language: vi

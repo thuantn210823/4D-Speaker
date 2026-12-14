@@ -1,0 +1,4 @@
+# Pipeline test without a GPU / model: outputs "<spk> <start>-<end>"
+_target_: src.models.dummy.DummyASR
+name: dummy
+batch_size: 8

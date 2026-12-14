@@ -1,0 +1,24 @@
+# LightSpeech offline ASR (datbt7/LightSpeech) — mirrors LightSpeech/config/test/asr.yaml
+_target_: src.models.lightspeech.LightSpeechASR
+_recursive_: false            # the inner model/searcher are built by the wrapper (after adding repo_dir to sys.path)
+name: lightspeech-offline-60000h
+repo_dir: /home/voice/code/datbt7/LightSpeech       # added to sys.path; relative ckpt/lexicon/lm paths resolved here
+batch_size: 8
+
+model:
+  _target_: lightspeech.models.recognition.LightningASR
+  filepath: checkpoints/asr-offline-60000h.ckpt
+  device: cuda:0
+  searcher: ctc          # used only when use_searcher=false: "ctc" (greedy) | "rnnt" (needs an RNNT head)
+
+use_searcher: true           # true = CTC beam search + 3-gram LM (official config/test/asr.yaml path); false = model.transcribe with model.searcher = ctc | rnnt
+searcher:
+  _target_: lightspeech.models.recognition.BeamSearchDecoder
+  lexicon: checkpoints/lexicon.txt
+  lm: checkpoints/lm_3gram.bin
+  lm_weight: 1.0
+  beam_size: 50
+  beam_size_token: 20
+  beam_threshold: 50.0
+  word_score: 0.5
+  sil_token: "|"

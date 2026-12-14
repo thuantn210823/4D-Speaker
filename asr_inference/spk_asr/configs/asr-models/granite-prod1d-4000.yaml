@@ -1,0 +1,4 @@
+# Fine-tuned checkpoint (Granite_speech_context). Set `prompt` to the one used in training!
+defaults: [_granite, _self_]
+name: granite-prod1d-4000
+model_path: /home/voice/data/code/VDT_02/datlv15/Granite_speech_context/outputs/serve/prod1d-4000

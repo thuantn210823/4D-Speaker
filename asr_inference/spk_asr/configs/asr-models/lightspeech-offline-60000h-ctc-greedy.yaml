@@ -1,0 +1,6 @@
+# LightSpeech, CTC greedy decoding (no LM): model.transcribe() with searcher="ctc"
+defaults: [lightspeech-offline-60000h, _self_]
+name: lightspeech-offline-60000h-ctc-greedy
+use_searcher: false
+model:
+  searcher: ctc          # LightningASR.transcribe() only supports "ctc" | "rnnt"

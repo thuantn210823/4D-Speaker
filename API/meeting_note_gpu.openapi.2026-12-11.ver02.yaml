@@ -1,0 +1,741 @@
+openapi: 3.1.0
+info:
+  title: Voice2Text — meeting_note_gpu (190, silero + raw DOVER + cohere)
+  version: 1.0.0
+  description: "File decoding API for the **`meeting_note_gpu`** profile on 190. This profile exposes the canonical alias `do-voice2text_meeting_note`\nand keeps `do-voice2text_drz` as a public compatibility alias on the\nsame chain:\n\n```text\ndo-voice2text_meeting_note =\n  vad(silero)-drz(dover)-simple(drz_merge)-asr(cohere)\n  -norm_text-simple(overlap_dedup)-simple(text_merge)-out_drz\n```\n\nDeployment (190, 2026-12-11):\n\n- **Models on disk, not in the image.** The 26 GB image is model-free; the\n  combo mounts the host tree read-only at `/data/models`.\n- **GPU 0 (combo):** `asr e2e_v2`, `drz ecapa_tdnn`, `drz(dover)` ERes2NetV2 +\n  ReDimNet2, and `norm_text bac_ninh` (CTranslate2).\n- **GPU 7 (separate service):** Nemotron-3 on\n  `http://10.254.138.190:9021/v1/drz/diarize/file`; no local model in the\n  combo.\n- **CPU:** `vad webrtc-reseg-pcm_amp`, `vad silero` 16k/8k, `asr(cohere)`\n  (posts to the external Cohere vLLM ingress).\n- **Raw DOVER:** children `[\"eres2netv2\"\
+    , \"redimnet2\", \"nemotron\"]`, weights\n  `[0.2, 0.3, 0.5]`, `fusion_mode='raw'` (overlap-capable). Exact-timeslice\n  overlaps get distinct utt ids and `simple(overlap_dedup)` drops the\n  duplicate words after `norm_text`.\n- **Per-request `drz`:** `n_clusters`, `dover.weights`,\n  `dover.children.<name>` (safe scalars), `turn_merge`, `text_merge`.\n  `vad` is accepted by the shared API schema but the profile runs Silero;\n  the WebRTC/reseg/pcm_amp child knobs do not apply here.\n- **Result cache:** per master, `RESULT_CACHE_EPOCH` bumped for this route.\n  `Logs` shows `cache/final` or `cache/checkpoint`.\n\nResearch note: the paper's fused raw DOVER result (15.79 / 22.34 DER,\ncollar 0) was measured offline on the shipped child RTTMs with `silero-vad`\n6.3 + spectral clustering + estimated counts. This profile uses the bundled\n`hanoi_utils` Silero ONNX and the serving children (`n_clusters=2`), so the\nserved end-to-end DER is a separate measurement. Re-running the implemented\n\
+    `fuse_raw` on the shipped child RTTMs gives 15.78 (3to5) / 22.45 (5to8),\nwhich validates the fusion algorithm, not this front end.\n\nThe generic `do-{stages}` route still works for any declared left-to-right\nsubset; `inp`/`out` are implicit. `out_drz` is the speaker-label dump.\n"
+servers:
+- url: http://10.254.138.190:9015
+  description: 190 GPU combo, direct (haproxy -> combo:8026).
+- url: http://localhost:18095
+  description: 'Local port-forward to the staging ClusterIP: `kubectl -n chatbot-public port-forward svc/voice2text-16k 18095:9095`.'
+- url: http://voice2text-16k.chatbot-public.svc.cluster.local:9095
+  description: In-cluster ClusterIP, no ingress prefix. Use the FQDN from any namespace; no auth header. The haproxy proxy keeps 900 s timeouts.
+- url: http://10.240.142.239/voice2text-16k
+  description: vai-staging controller-IP ingress (host-less). Prefix `/voice2text-16k` is stripped; all stage routes are open; 100 MB upload; 900 s timeouts.
+- url: https://voice-staging.cyberbot.vn
+  description: Public platform edge. The existing rule publishes `/v1/sync/do-voice2text_drz` (compatibility alias); it runs the same meeting_note chain. The canonical profile path `/v1/sync/do-voice2text_meeting_note` is available through the in-cluster/controller-IP servers unless a platform rule is added. 50 MB upload; 900 s timeouts.
+tags:
+- name: decode
+  description: Run the meeting_note pipeline over an uploaded audio file
+- name: meta
+  description: Liveness / docs
+paths:
+  /v1/sync/do-voice2text_meeting_note:
+    post:
+      tags:
+      - decode
+      summary: meeting_note — silero → raw DOVER → cohere → dedup
+      description: "Runs the profile chain\n\n`vad(silero)-drz(dover)-simple(drz_merge)-asr(cohere)-norm_text-simple(overlap_dedup)-simple(text_merge)-out_drz`.\n\n`simple(drz_merge)` is before ASR (`drz.turn_merge`, off by default); `simple(text_merge)` is after norm_text (`drz.text_merge`, on by default). `simple(overlap_dedup)` sits between them and removes words decoded twice from raw DOVER overlaps. Only `out_drz` exposes `speaker_name` / `speaker_number`.\n\nPer-request `drz` example:\n\n```bash\ncurl … -F 'file=@meeting.wav' \\\n  -F 'drz={\"n_clusters\":3,\"turn_merge\":{\"enabled\":true},\"text_merge\":{\"merge_gap\":0.8}}'\n```\n\nThe `vad` field is accepted by the shared API schema but this profile runs Silero; the WebRTC/reseg/pcm_amp knobs do not apply."
+      operationId: decodeVoice2textMeetingNote
+      requestBody:
+        $ref: '#/components/requestBodies/AudioUpload'
+      responses:
+        '200':
+          description: Decoded. Transcript segments in `result`; FAILED runs still return 200 — inspect `Cargo_Meta`/`error`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KaldiCargoV1Sync'
+              example:
+                $ref: '#/components/examples/transcribeMeetingNote'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /v1/async/do-voice2text_meeting_note:
+    post:
+      tags:
+      - decode
+      summary: meeting_note async — submit, result via callback
+      description: Returns immediately after upload with a `uid`; the decoded cargo is POSTed to `callback` when finished (basic auth optional). There is **no polling endpoint**. The POST originates from the 190 GPU host, outside the cluster; `callback` must be reachable from `10.254.138.190` (not `*.svc.cluster.local` or a pod IP).
+      operationId: decodeVoice2textMeetingNoteAsync
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+              - $ref: '#/components/schemas/AudioRequest'
+              - type: object
+                properties:
+                  callback:
+                    type: string
+                    format: uri
+                    description: result POST target
+                  callback_verify:
+                    type: boolean
+                    default: null
+                    description: TLS verify for callback
+                  callback_username:
+                    type: string
+                    description: basic-auth user
+                  callback_password:
+                    type: string
+                    description: basic-auth pass
+      responses:
+        '200':
+          description: Accepted. Final cargo delivered to `callback`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KaldiCargoV1Sync'
+  /v1/sync/do-{stages}:
+    post:
+      tags:
+      - decode
+      summary: Compose any declared stage sequence
+      description: 'The stage sequence is the route. Declared on this profile: `vad`, `drz`, `asr`, `norm_text`, `simple(drz_merge)`, `simple(text_merge)`, `simple(overlap_dedup)`, plus the `out_drz` dump. `drz` accepts `(dover)`; `asr` accepts `(cohere)`. `norm_text` requires ASR word alignments. Unknown tokens fail with HTTP 500 `Invalid Stages: {...}`.'
+      operationId: decodeAnySyncStagesMeetingNoteGpu
+      parameters:
+      - name: stages
+        in: path
+        required: true
+        description: Hyphenated stage sequence, e.g. `vad-drz-asr-norm_text` or `vad-drz(dover)-asr(cohere)-out_drz`.
+        schema:
+          type: string
+        example: vad-drz(dover)-simple(drz_merge)-asr(cohere)-norm_text-simple(overlap_dedup)-simple(text_merge)-out_drz
+      requestBody:
+        $ref: '#/components/requestBodies/AudioUpload'
+      responses:
+        '200':
+          description: Decoded to whatever depth the stage list requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KaldiCargoV1Sync'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /v1/async/do-{stages}:
+    post:
+      tags:
+      - decode
+      summary: Async compose-any-stage pipeline
+      description: Async form of `/v1/sync/do-{stages}`. Returns immediately with a `uid`; the final cargo is POSTed to `callback` from 190.
+      operationId: decodeAnyAsyncStagesMeetingNoteGpu
+      parameters:
+      - name: stages
+        in: path
+        required: true
+        description: Hyphenated stage sequence, e.g. `vad-asr-norm_text`.
+        schema:
+          type: string
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+              - $ref: '#/components/schemas/AudioRequest'
+              - type: object
+                properties:
+                  callback:
+                    type: string
+                    format: uri
+                  callback_verify:
+                    type: boolean
+                    default: null
+                  callback_username:
+                    type: string
+                  callback_password:
+                    type: string
+      responses:
+        '200':
+          description: Accepted. Final cargo delivered to `callback`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KaldiCargoV1Sync'
+  /docs:
+    get:
+      tags:
+      - meta
+      summary: Swagger UI (liveness probe)
+      responses:
+        '200':
+          description: Swagger UI
+  /v1/sync/do-voice2text_drz:
+    post:
+      tags:
+      - decode
+      summary: Compatibility alias — same chain as do-voice2text_meeting_note
+      description: "PUBLIC compatibility alias. The staging platform ingress still publishes `/v1/sync/do-voice2text_drz`; it resolves to the same meeting_note chain. Prefer `/v1/sync/do-voice2text_meeting_note` where the route is available.\n\nRuns the profile chain\n\n`vad(silero)-drz(dover)-simple(drz_merge)-asr(cohere)-norm_text-simple(overlap_dedup)-simple(text_merge)-out_drz`.\n\n`simple(drz_merge)` is before ASR (`drz.turn_merge`, off by default); `simple(text_merge)` is after norm_text (`drz.text_merge`, on by default). `simple(overlap_dedup)` sits between them and removes words decoded twice from raw DOVER overlaps. Only `out_drz` exposes `speaker_name` / `speaker_number`.\n\nPer-request `drz` example:\n\n```bash\ncurl … -F 'file=@meeting.wav' \\\n  -F 'drz={\"n_clusters\":3,\"turn_merge\":{\"enabled\":true},\"text_merge\":{\"merge_gap\":0.8}}'\n```\n\nThe `vad` field is accepted by the shared API schema but this profile runs Silero; the WebRTC/reseg/pcm_amp knobs do not apply."
+      operationId: decodeVoice2textDrzCompat
+      requestBody:
+        $ref: '#/components/requestBodies/AudioUpload'
+      responses:
+        '200':
+          description: Decoded. Transcript segments in `result`; FAILED runs still return 200 — inspect `Cargo_Meta`/`error`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KaldiCargoV1Sync'
+              example:
+                $ref: '#/components/examples/transcribeMeetingNote'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+      deprecated: true
+  /v1/async/do-voice2text_drz:
+    post:
+      tags:
+      - decode
+      summary: Compatibility alias — same chain as do-voice2text_meeting_note
+      description: 'PUBLIC compatibility alias. The staging platform ingress still publishes `/v1/sync/do-voice2text_drz`; it resolves to the same meeting_note chain. Prefer `/v1/sync/do-voice2text_meeting_note` where the route is available.
+
+
+        Returns immediately after upload with a `uid`; the decoded cargo is POSTed to `callback` when finished (basic auth optional). There is **no polling endpoint**. The POST originates from the 190 GPU host, outside the cluster; `callback` must be reachable from `10.254.138.190` (not `*.svc.cluster.local` or a pod IP).'
+      operationId: decodeVoice2textDrzAsyncCompat
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+              - $ref: '#/components/schemas/AudioRequest'
+              - type: object
+                properties:
+                  callback:
+                    type: string
+                    format: uri
+                    description: result POST target
+                  callback_verify:
+                    type: boolean
+                    default: null
+                    description: TLS verify for callback
+                  callback_username:
+                    type: string
+                    description: basic-auth user
+                  callback_password:
+                    type: string
+                    description: basic-auth pass
+      responses:
+        '200':
+          description: Accepted. Final cargo delivered to `callback`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KaldiCargoV1Sync'
+      deprecated: true
+components:
+  requestBodies:
+    AudioUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            $ref: '#/components/schemas/AudioRequest'
+          examples:
+            allOverrides:
+              summary: VAD + speaker count + both merge stages in one request
+              value:
+                vad: '{"reseg":{"max_segment_dur":10}}'
+                drz: '{"n_clusters":3,"turn_merge":{"enabled":true,"merge_gap":0.3},"text_merge":{"merge_gap":0.8,"max_segment_dur":60}}'
+  schemas:
+    AudioRequest:
+      type: object
+      properties:
+        file:
+          type: string
+          format: binary
+          description: 'Audio upload — 16 kHz standard wav passes through untouched; any other rate/container is accepted and converted when `auto_convert=true` (see there). Mutually exclusive with `file_path`. Max 100 MB behind the controller-IP ingress.
+
+            '
+        file_path:
+          type: string
+          description: Server-side path (sidecar/internal use). Mutually exclusive with `file`.
+        auto_convert:
+          type: boolean
+          default: true
+          description: 'Decode+resample to the deployment''s supported rate at `inp` — 16 kHz here, so ANY other rate converts (8k upsampled, 30k/48k downsampled; verified 2026-11-12) and non-wav containers (mp3/flac/…) are decoded first. With `false`, uploads not already 16 kHz standard wav fail in the worker. The response `soundinfo` always reflects the post-conversion file.
+
+            '
+        dump_verbose:
+          type: boolean
+          default: false
+          description: Include staging internals in the response.
+        dump_null:
+          type: boolean
+          default: false
+          description: Include null fields in the response.
+        vad:
+          $ref: '#/components/schemas/VadOverrides'
+        drz:
+          $ref: '#/components/schemas/DrzOverrides'
+        scoring:
+          type: string
+          description: 'JSON-encoded `ScoringVasOverrides`. Only used by profiles that declare the `scoring/vas` task (not this 16k/190 profile, which has no scoring stage); the field is parsed and ignored here.
+
+            '
+      example:
+        auto_convert: true
+    VadOverrides:
+      type: object
+      additionalProperties: false
+      description: "Per-request VAD overrides. The deployment runs the combined\n`webrtc-reseg-pcm_amp` model, so knobs are grouped by child stage.\nOmitted fields keep the **effective deployment value** — the model\ndefault shown here, possibly changed by that worker's\n`CONFIG_OVERRIDES` at deploy time.\n\nThe `multipart/form-data` upload cannot carry a nested object\nnatively: send this object as a JSON-encoded string, e.g.\n\n```bash\ncurl … -F 'file=@interview.mp3' \\\n  -F 'vad={\"reseg\":{\"max_segment_dur\":10,\"merge_consecutive_max_dur\":10}}'\n```\n\n`application/json` requests may send the object directly. Invalid\nkeys or out-of-range values fail the request instead of silently\nfalling back. Overrides are applied to a request-scoped copy of the\nloaded model; concurrent requests keep their own settings. This\ntunes the deployment's VAD model — choosing a different VAD family\n(e.g. `silero`) is a route/deployment concern\n(`do-vad(silero)-…`, only if that profile declares it),\
+        \ not a request\nfield.\n"
+      properties:
+        webrtc:
+          $ref: '#/components/schemas/VadWebrtcOverrides'
+        reseg:
+          $ref: '#/components/schemas/VadResegOverrides'
+        pcm_amp:
+          $ref: '#/components/schemas/VadPcmAmpOverrides'
+        min_reco_dur:
+          type: number
+          minimum: 0
+          default: 0.0
+          description: 'Recordings shorter than this (seconds) skip VAD entirely and keep the input segment. Applied to the combined model.
+
+            '
+      example:
+        webrtc:
+          aggressiveness: 3
+        reseg:
+          segment_padding: 0.15
+          max_segment_dur: 10
+          merge_consecutive_max_dur: 10
+        pcm_amp:
+          pcm_amp_threshold: 0.03
+    VadWebrtcOverrides:
+      type: object
+      additionalProperties: false
+      description: Overrides for the `webrtc` child VAD.
+      properties:
+        aggressiveness:
+          type: integer
+          enum:
+          - 0
+          - 1
+          - 2
+          - 3
+          default: 2
+          description: WebRTC VAD aggressiveness; higher drops more non-speech.
+        chunk_duration:
+          type: number
+          enum:
+          - 0.01
+          - 0.02
+          - 0.03
+          default: 0.03
+          description: Analysis chunk in seconds (WebRTC supports 10/20/30 ms).
+        min_segment_dur:
+          type: number
+          minimum: 0
+          default: 0.2
+          description: Drop raw WebRTC speech segments shorter than this (seconds).
+    VadResegOverrides:
+      type: object
+      additionalProperties: false
+      description: Overrides for the `reseg` child VAD (segment post-processing).
+      properties:
+        segment_padding:
+          type: number
+          minimum: 0
+          default: 0.1
+          description: Padding added to each side of a segment, clamped to neighbours.
+        min_segment_dur:
+          type: number
+          minimum: 0
+          default: 0.2
+          description: Drop segments shorter than this before padding.
+        merge_consecutive_max_dur:
+          type: number
+          minimum: 0
+          default: 15
+          description: 'Merge touching segments while the merged duration stays at or below this. `0` disables merging; use a large value instead of infinity.
+
+            '
+        max_segment_dur:
+          type: number
+          exclusiveMinimum: 0
+          default: 15
+          description: Hard final cut-off; longer segments are split.
+    VadPcmAmpOverrides:
+      type: object
+      additionalProperties: false
+      description: Overrides for the `pcm_amp` child VAD (silence filter).
+      properties:
+        pcm_amp_threshold:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.05
+          description: Drop segments whose max absolute PCM amplitude is at or below this.
+    DrzMergeOverrides:
+      type: object
+      additionalProperties: false
+      description: 'Knobs for one same-speaker merge stage. Omitted fields keep the
+
+        deployment default.
+
+        '
+      properties:
+        enabled:
+          type: boolean
+          description: 'Skip this merge stage entirely when false. (`merge_gap: 0` is not "off": it still joins exactly touching segments.)
+
+            '
+        merge_gap:
+          type: number
+          minimum: 0
+          default: 0.3
+          description: 'Merge same-speaker segments across a silence gap of at most this many seconds. The residual gaps left by webrtc/reseg are typically 10–300 ms. `0` means exact-touch joins only.
+
+            '
+        max_segment_dur:
+          type: number
+          exclusiveMinimum: 0
+          default: 30
+          description: 'Maximum merged segment duration in seconds. A merge is skipped when it would exceed this. This is a merge ceiling, not a hard cut: an individual segment longer than this is kept as-is.
+
+            '
+    DrzOverrides:
+      type: object
+      additionalProperties: false
+      description: "Per-request diarization overrides.\n\n`n_clusters` sets the number of speaker clusters for the drz stage.\nThe drz worker applies it to a shallow request-scoped copy of the\nloaded model config; the loaded ECAPA/VAD models (and GPU state) are\nshared, so no model is reloaded. Concurrent requests keep their own\nvalue. It is part of the upstream cache key (a change forces a\nre-decode). If the file yields fewer VAD segments than `n_clusters`,\nthe value is clamped to the number of segments. Omitted keeps the\ndeployment value (default 2).\n\nThe load-time model/embedding knobs otherwise stay at the\ndeployment values; the in-process stages are exposed separately:\n\n- `dover` (`DrzDoverOverrides`) is only accepted when the route\n  pins `drz(dover)`. It sets the fusion `weights` and the safe\n  per-child scalars; the child list, checkpoints and device remain\n  deployment config. `n_clusters` applies to every child, then a\n  per-child value wins.\n- `turn_merge` → `simple(drz_merge)`,\
+        \ **before ASR**. Off by default.\n  It joins drz turns before ASR decodes them, so a change alters the\n  ASR input and forces a re-decode (it is part of the upstream cache\n  key).\n- `text_merge` → `simple(text_merge)`, **after norm_text**. On by\n  default. It joins same-speaker transcript segments and\n  concatenates text/word alignments. With the result cache it only\n  reruns the cheap merge/output step.\n\nThe flat `merge_gap` / `max_segment_dur` fields are the legacy form\nand mean `text_merge`; do not send them together with the same field\ninside `text_merge`.\n\nThe `multipart/form-data` upload cannot carry a nested object\nnatively: send this object as a JSON-encoded string, e.g.\n\n```bash\ncurl … -F 'file=@interview.mp3' \\\n  -F 'drz={\"n_clusters\":3,\"turn_merge\":{\"enabled\":true},\"text_merge\":{\"merge_gap\":0.8}}'\n```\n\n`application/json` requests may send the object directly. Invalid\nkeys or out-of-range values fail the request.\n"
+      properties:
+        n_clusters:
+          type: integer
+          minimum: 1
+          description: 'Number of speaker clusters. Omitted keeps the deployment value (default 2). Clamped to the number of VAD segments when larger.
+
+            '
+          example: 3
+        turn_merge:
+          $ref: '#/components/schemas/DrzMergeOverrides'
+        text_merge:
+          $ref: '#/components/schemas/DrzMergeOverrides'
+        dover:
+          $ref: '#/components/schemas/DrzDoverOverrides'
+        merge_gap:
+          type: number
+          minimum: 0
+          default: 0.3
+          description: Legacy alias for `text_merge.merge_gap`.
+        max_segment_dur:
+          type: number
+          exclusiveMinimum: 0
+          default: 30
+          description: Legacy alias for `text_merge.max_segment_dur`.
+      example:
+        n_clusters: 3
+        turn_merge:
+          enabled: true
+          merge_gap: 0.3
+          max_segment_dur: 30
+        text_merge:
+          merge_gap: 0.8
+          max_segment_dur: 60
+    DrzDoverOverrides:
+      type: object
+      additionalProperties: false
+      description: '`drz(dover)` request scope. Only valid when the route pins
+
+        `drz(dover)` (`do-…-drz(dover)-…` / `do-voice2text_dover`); the
+
+        child list, checkpoints and device are deployment config. An
+
+        unknown child name is rejected.
+
+
+        `weights` must match the deployment child list, in order, and sum
+
+        to > 0. On 190 the children are `["eres2netv2", "redimnet2",
+
+        "nemotron"]` with weights `[0.2, 0.3, 0.5]`. `n_clusters` applies
+
+        to every embedding child, then a per-child value wins; `nemotron`
+
+        decides the speaker count itself. `weights` and `children` are part
+
+        of the upstream result-cache key.
+
+        '
+      properties:
+        weights:
+          type: array
+          items:
+            type: number
+            minimum: 0
+          description: 'One weight per deployment child, in child-list order. Must be non-empty, have the deployment length and sum > 0. Omitted keeps the deployment weights.
+
+            '
+          example:
+          - 0.2
+          - 0.3
+          - 0.5
+        children:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/DrzDoverChildOverrides'
+          description: 'Per-child overrides keyed by a loaded child name (`eres2netv2`, `redimnet2`, `nemotron` on 190).
+
+            '
+      example:
+        weights:
+        - 0.2
+        - 0.3
+        - 0.5
+        children:
+          redimnet2:
+            n_clusters: 4
+    DrzDoverChildOverrides:
+      type: object
+      additionalProperties: false
+      description: 'Safe scalar knobs for one `drz(dover)` child. Checkpoints, device, sample rate, the child list and nested `Asv_Model` / `Vad_Model` objects are deployment-only.
+
+        '
+      properties:
+        n_clusters:
+          type: integer
+          minimum: 1
+        emb_nj:
+          type: integer
+          minimum: 0
+        emb_batch_size:
+          type: integer
+          minimum: 0
+        min_segment_dur:
+          type: number
+          minimum: 0
+        max_segment_dur:
+          type: number
+          exclusiveMinimum: 0
+        merge_gap:
+          type: number
+          minimum: 0
+    SoundInfo:
+      type: object
+      properties:
+        duration:
+          type: number
+          example: 15.024
+        sample_rate:
+          type: integer
+          example: 16000
+        channels:
+          type: integer
+          example: 1
+        format:
+          type: string
+          example: WAV
+        subtype:
+          type: string
+          example: PCM_16
+        sample_width:
+          type: integer
+          example: 2
+        frames:
+          type: integer
+          example: 240390
+        vol_adj:
+          type: number
+        rms_amp:
+          type: number
+        nbits:
+          type: integer
+          example: 16
+        is_standard_wav:
+          type: boolean
+    WordAlignment:
+      type: object
+      properties:
+        word:
+          type: string
+          example: Thưa
+        beg:
+          type: number
+          example: 0.12
+        end:
+          type: number
+          example: 0.2
+        confidence:
+          type: number
+          example: 0.41699
+    TranscriptSegment:
+      type: object
+      properties:
+        segment:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: number
+          example:
+          - 0.29
+          - 9.61
+        transcript:
+          type: string
+          example: Thưa quý vị và các bạn, ...
+        confidence:
+          type: number
+          example: 0.41699
+        speaker_name:
+          type: string
+          description: drz cluster label (`speaker_0`, `speaker_1`, ...); ids ordered by first appearance — speaker_0 talks first. Present on `*-drz-…-out_drz` routes only.
+          example: speaker_0
+        speaker_number:
+          type: integer
+          description: drz cluster index (matches the number in `speaker_name`).
+          example: 0
+        word_alignment:
+          type: array
+          items:
+            $ref: '#/components/schemas/WordAlignment'
+    CargoMeta:
+      type: object
+      properties:
+        uid:
+          type: string
+          example: 2026.11.12__06h34m21s.400-ba67c9d7
+        timestamp:
+          type: string
+          example: 2026-11-12 06:34:21,400
+        api_version:
+          type: string
+          enum:
+          - v1
+          - v2
+        sync_or_async:
+          type: string
+          enum:
+          - sync
+          - async
+        url_path:
+          type: string
+          example: /v1/sync/do-voice2text_drz
+    KaldiCargoV1Sync:
+      type: object
+      properties:
+        reco:
+          type: string
+          description: request/record id
+        uid:
+          type: string
+        soundinfo:
+          $ref: '#/components/schemas/SoundInfo'
+        result:
+          type: array
+          description: Transcript segments, or bare speaker-turn segments for `*-drz-out`.
+          items:
+            $ref: '#/components/schemas/TranscriptSegment'
+        Cargo_Meta:
+          $ref: '#/components/schemas/CargoMeta'
+        auto_convert:
+          type: boolean
+        dump_verbose:
+          type: boolean
+        dump_null:
+          type: boolean
+        vad:
+          $ref: '#/components/schemas/VadOverrides'
+          description: 'Echo of the per-request VAD overrides, when supplied (the effective values are those applied before decoding).
+
+            '
+        drz:
+          $ref: '#/components/schemas/DrzOverrides'
+          description: 'Echo of the per-request DRZ overrides, when supplied. Omitted fields resolve against the deployment defaults (`n_clusters` is 2 here; `turn_merge` off, `text_merge` on).
+
+            '
+        removed_file_path:
+          type: string
+          description: cleaned-up upload path
+        error:
+          type:
+          - object
+          - 'null'
+          description: present (non-null) when any stage failed — stack lines keyed by context
+        Notes:
+          type:
+          - object
+          - 'null'
+        Logs:
+          type: array
+          items:
+            type: string
+          description: e.g. async-accept line
+  responses:
+    ValidationError:
+      description: Malformed request (e.g. neither file nor file_path).
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+  examples:
+    transcribeDrz:
+      summary: 15s 16kHz news clip → 4 segments
+      value:
+        reco: 2026.11.12__06h34m21s.400-ba67c9d7
+        soundinfo:
+          duration: 15.024
+          sample_rate: 16000
+          channels: 1
+          format: WAV
+          subtype: PCM_16
+          frames: 240390
+          is_standard_wav: true
+        result:
+        - segment:
+          - 0.29
+          - 9.61
+          transcript: Thưa quý vị và các bạn, Hôm nay, tại Hà Nội, Tổng Bí thư, Chủ tịch nước Nguyễn Phú Trọng đã chủ trì cuộc họp lãnh đạo chủ chốt.
+          confidence: 0.41699
+          speaker_name: speaker_0
+          speaker_number: 0
+          word_alignment:
+          - word: Thưa
+            beg: 0.12
+            end: 0.2
+            confidence: 0.41699
+          - word: quý
+            beg: 0.28
+            end: 0.36
+            confidence: 0.41699
+        - segment:
+          - 9.68
+          - 11.14
+          transcript: Thủ tướng Chính phủ Nguyễn Xuân Phúc.
+          confidence: 0.37331
+          speaker_name: speaker_1
+          speaker_number: 1
+        Cargo_Meta:
+          uid: 2026.11.12__06h34m21s.400-ba67c9d7
+          timestamp: 2026-11-12 06:34:21,400
+          api_version: v1
+          sync_or_async: sync
+          url_path: /v1/sync/do-voice2text_drz
+        auto_convert: true
+        removed_file_path: …/exp/v2t-…-fns16k--dev/EXP/spooled/…/Thoi_Su-15s-trio.xxx.wav
+    transcribeMeetingNote:
+      summary: 8s 16kHz clip -> 2 paragraphs, speaker_0
+      value:
+        reco: 2026.12.11__11h02m54s.802-83c04909
+        soundinfo:
+          duration: 8.0
+          sample_rate: 16000
+          channels: 1
+          format: WAV
+          subtype: PCM_16
+          sample_width: 2
+          frames: 128000
+          is_standard_wav: true
+        result:
+        - segment:
+          - 0.0
+          - 4.0
+          speaker_name: speaker_0
+          speaker_number: 0
+          transcript: Mở lịch phát sóng VTV một lúc 8 giờ hôm qua.
+        - segment:
+          - 4.0
+          - 8.0
+          speaker_name: speaker_0
+          speaker_number: 0
+          transcript: Lịch phát sóng kênh. Về một hôm nay.
+        Cargo_Meta:
+          uid: 2026.12.11__11h02m54s.802-83c04909
+          timestamp: 2026-12-11 11:02:54,802
+          api_version: v1
+          sync_or_async: sync
+          url_path: /v1/sync/do-voice2text_meeting_note
+        auto_convert: true

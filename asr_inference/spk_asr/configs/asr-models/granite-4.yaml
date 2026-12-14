@@ -1,0 +1,6 @@
+# Fine-tuned Granite Speech 4.0 (Granite_speech_context, serve/prod1d-4000)
+defaults: [_granite, _self_]
+name: granite-4
+model_path: /home/voice/data/code/VDT_02/datlv15/Granite_speech_context/outputs/serve/prod1d-4000
+# prompt: inherited from _granite.yaml unless set here. MUST equal the training prompt, e.g.
+# prompt: "<|audio|>..."
