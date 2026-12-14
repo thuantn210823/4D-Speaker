@@ -11,6 +11,7 @@ from .overlap import dedup_partial_overlaps, resolve_overlaps
 from .segments import merge_same_speaker, read_rttm, split_long
 from .stm import write_stm
 from .lm_filter import LMFilter, save_scores
+from .repeat_filter import RepeatFilter, save_report as save_rep_report, stats as rep_stats
 
 log = logging.getLogger("spk_asr")
 DIAR_SIDECAR = "_diar_rttm_dir.txt"   # remembers which RTTM dir produced the segments (used for DER)
@@ -87,6 +88,8 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
         raise ValueError(f"segment.short_action must be one of {SHORT_ACTIONS}, got {short_action!r}")
     lm_cfg = seg.get("lm_filter") or {}
     lm = LMFilter.from_cfg(lm_cfg)  # KenLM perplexity filter for < min_words segments (runs last), or None
+    rep_cfg = seg.get("repeat_filter") or {}
+    rep = RepeatFilter.from_cfg(rep_cfg)  # looping hallucinations ("dạ dạ dạ dạ"), right after ASR, or None
     todo_ids = [u for u in ids if overwrite or not os.path.exists(os.path.join(stm_dir, u + ".stm"))]
     log.info("%s %d files (%d already done) -> %s", tag, len(ids), len(ids) - len(todo_ids), stm_dir)
     bs = model.batch_size
@@ -132,6 +135,13 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
             idx = order[b:b + bs]
             for i, t in zip(idx, model.transcribe([crops[i] for i in idx], sr)):
                 todo[i].text = t
+        rep_msg = ""
+        if rep:
+            segs, rrecs = rep(segs, get=lambda x: x.text, set_=lambda x, t: setattr(x, "text", t),
+                              describe=lambda x: dict(start=x.start, end=x.end, speaker=x.speaker))
+            rep_msg = " | " + rep_stats(rrecs)
+            if rep_cfg.get("save_report", False):
+                save_rep_report(rrecs, os.path.join(stm_dir, "_repeat_filter", uttid + ".tsv"))
         if ov.get("enabled", False) and ov.get("partial", "text_check") == "text_check":
             segs, st = dedup_partial_overlaps(segs, ov.get("dominance", "local"), ov.get("dup_threshold", 0.5),
                                               ov.get("dup_slack_words", 2), ov.get("dup_action", "drop_segment"))
@@ -153,10 +163,12 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
                 segs, recs = lm(segs, get=lambda x: x.text,
                                 describe=lambda x: dict(start=x.start, end=x.end, speaker=x.speaker))
             write_stm(os.path.join(stm_dir, uttid + ".stm"), uttid, segs, channel, write_empty)
+        ov_msg += rep_msg
         if lm:
             n_drop = sum(r["dropped"] for r in recs)
             ov_msg += (f" | LM: {len(recs)} scored (<{lm.min_words} words), "
-                       f"{sum(r['ppl'] > lm.threshold for r in recs)} ppl>{lm.threshold:g}, -{n_drop}"
+                       f"{sum(r['ppl'] > lm.threshold for r in recs)} ppl>{lm.threshold:g} "
+                    f"({sum(r['ppl'] > lm.threshold and r['keep_list'] for r in recs)} on keep list), -{n_drop}"
                        + (" (dry run)" if lm.dry_run else ""))
             if lm_cfg.get("save_scores", False):
                 save_scores(recs, os.path.join(stm_dir, "_lm_filter", uttid + ".tsv"))

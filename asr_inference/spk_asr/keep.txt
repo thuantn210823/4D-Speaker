@@ -1,0 +1,153 @@
+# Keep list for the KenLM short-segment filter (--lm_keep_file keep.txt / segment.lm_filter.keep_file)
+# A scored segment (< 3 words) whose whole text equals one line is never dropped (keep_mode=phrase).
+# Case, punctuation and extra spaces are ignored: "Vâng ạ." matches "vâng ạ".
+# One text per line; "#" starts a comment. Only 1-2 word entries matter (3+ word segments are never scored).
+# Delete any group you consider noise for your use case (e.g. fillers).
+
+# --- 1. Agreement / acknowledgement (backchannels) ---
+vâng
+vâng ạ
+dạ
+dạ vâng
+dạ ạ
+dạ rồi
+ừ
+ừ ừ
+ừ được
+ừ đúng
+ờ ờ
+ok
+ok ạ
+ok anh
+ok chị
+okay
+được
+được ạ
+được rồi
+đúng
+đúng rồi
+đúng ạ
+đúng vậy
+chuẩn
+chuẩn rồi
+chính xác
+đồng ý
+nhất trí
+rồi
+rồi ạ
+xong
+xong rồi
+có
+có ạ
+có chứ
+hiểu
+hiểu rồi
+em hiểu
+nhớ rồi
+biết rồi
+thế à
+vậy à
+thế hả
+vậy hả
+à vâng
+à ừ
+à đúng
+à ok
+à rồi
+à thế
+
+# --- 2. Negation / disagreement ---
+không
+không ạ
+không phải
+chưa
+chưa ạ
+chưa có
+chưa xong
+không có
+không được
+không sao
+sai rồi
+
+# --- 3. Fillers / hesitation ---
+ừm
+ừm ừm
+ờ
+ờm
+à
+ừ thì
+ơ
+ơ kìa
+hả
+hử
+hừm
+thì
+nhưng mà
+tức là
+kiểu như
+
+# --- 4. Questions / requests to repeat ---
+sao
+sao ạ
+sao cơ
+gì cơ
+gì ạ
+gì vậy
+thật à
+thật không
+thế nào
+như nào
+thế nào ạ
+ai ạ
+ở đâu
+bao giờ
+khi nào
+bao nhiêu
+nhắc lại
+anh nói lại
+chị nói lại
+xin lỗi
+
+# --- 5. Thanks / greetings / meeting turn-taking ---
+cảm ơn
+cám ơn
+cảm ơn anh
+cảm ơn chị
+cảm ơn em
+cảm ơn ạ
+xin chào
+chào anh
+chào chị
+chào em
+chào mọi người
+mời anh
+mời chị
+mời em
+tiếp đi
+tiếp tục
+xong chưa
+ok tiếp
+nghe rõ
+nghe rõ không
+alo
+alô
+
+# --- 6. Short evaluations / reactions ---
+tốt
+tốt rồi
+hay
+hay đấy
+ổn
+ổn rồi
+ổn ạ
+tuyệt
+tuyệt vời
+quá tốt
+chết
+trời
+trời ơi
+ôi
+ồ
+ô
+à há
+haha

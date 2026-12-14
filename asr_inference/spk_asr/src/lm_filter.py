@@ -4,6 +4,10 @@ Runs last (after short-segment handling and overlap de-duplication). A segment w
 fewer than `min_words` words is scored with a KenLM n-gram LM; if its perplexity is above `threshold` it is
 dropped (likely a hallucination / mis-recognition of noise, laughter, crosstalk). Longer segments, empty
 text and tag-only text (e.g. the "[tiếng nói ngắn]" placeholder) are never touched.
+Keep list (`keep` texts and/or `keep_file`, one text per line, `#` = comment): a scored segment whose
+normalized text is on the list is never dropped (keep_mode=phrase: the whole text equals an entry, e.g.
+"vâng", "đồng ý"; keep_mode=words: every word of the text appears in some entry, so "vâng ạ" passes if
+"vâng" and "ạ" are listed).
 
 kenlm is imported only when the filter is enabled:  pip install https://github.com/kpu/kenlm/archive/master.zip
 """
@@ -33,7 +37,7 @@ def _load(path):
 
 class LMFilter:
     def __init__(self, model, min_words=3, threshold=1000.0, dry_run=False, lowercase=True, remove_punct=True,
-                 tone_style="none", bos=True, eos=True, **_):
+                 tone_style="none", bos=True, eos=True, keep=None, keep_file=None, keep_mode="phrase", **_):
         if not model:
             raise ValueError("segment.lm_filter.model must be set to a KenLM .arpa/.bin file")
         self.lm = _load(str(model))
@@ -41,6 +45,24 @@ class LMFilter:
         self.norm = dict(lowercase=lowercase, remove_punct=remove_punct, unicode_nfc=True, remove_tags=True,
                          tone_style=tone_style)
         self.bos, self.eos = bool(bos), bool(eos)
+        if keep_mode not in ("phrase", "words"):
+            raise ValueError(f"segment.lm_filter.keep_mode must be phrase or words, got {keep_mode!r}")
+        self.keep_mode = keep_mode
+        texts = list(keep or [])
+        if keep_file:
+            if not os.path.isfile(keep_file):
+                raise FileNotFoundError(f"segment.lm_filter.keep_file not found: {keep_file}")
+            with open(keep_file, encoding="utf-8") as f:
+                texts += [ln.split("#", 1)[0] for ln in f]
+        self.keep = {t for t in (normalize(str(x), **self.norm) for x in texts) if t}
+        self.keep_words = {w for t in self.keep for w in t.split()}
+        if self.keep:
+            log.info("LM filter keep list: %d entries (%s mode)", len(self.keep), keep_mode)
+
+    def is_kept(self, norm_text):
+        if self.keep_mode == "words":
+            return all(w in self.keep_words for w in norm_text.split())
+        return norm_text in self.keep
 
     @classmethod
     def from_cfg(cls, cfg):
@@ -65,8 +87,9 @@ class LMFilter:
                 kept.append(x)
                 continue
             ppl = self.perplexity(norm)
-            drop = ppl > self.threshold
-            recs.append(dict(**(describe(x) if describe else {}), n_words=n, ppl=round(ppl, 2),
+            listed = self.is_kept(norm)
+            drop = ppl > self.threshold and not listed
+            recs.append(dict(**(describe(x) if describe else {}), n_words=n, ppl=round(ppl, 2), keep_list=int(listed),
                              dropped=int(drop and not self.dry_run), text=get(x)))
             if not drop or self.dry_run:
                 kept.append(x)
@@ -76,7 +99,7 @@ class LMFilter:
 def save_scores(recs, path):
     """TSV of every scored (short) segment -> use it to tune the threshold (sort by ppl)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    cols = ["start", "end", "speaker", "n_words", "ppl", "dropped", "text"]
+    cols = ["start", "end", "speaker", "n_words", "ppl", "keep_list", "dropped", "text"]
     with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, cols, delimiter="\t", extrasaction="ignore")
         w.writeheader()

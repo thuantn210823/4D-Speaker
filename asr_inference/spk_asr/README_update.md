@@ -11,6 +11,7 @@ wav + RTTM (same file name)
  → segments < segment.min_dur (0.3 s): placeholder "[tiếng nói ngắn]" (default) | dropped | decoded
    (--short_action, see 2.6)
  → cut each segment from the audio, run ASR in batches (sorted by length)
+ → optional repetition filter: "dạ dạ dạ dạ" loops dropped / removed (off by default, see 2.7.2)
  → overlap clean-up after ASR (approach A1 / A2 / A3 / custom; default A3)
  → optional KenLM filter: segments with < 3 words and perplexity > threshold are dropped (off by default, see 2.7)
  → STM  (+ DER, cpWER, tcpWER, speaker-independent WER/CER when a reference exists)
@@ -134,6 +135,13 @@ Segments with empty ASR text are left out of both files unless you pass `--write
 | `--lm_threshold` | 1000 | drop a scored segment if its perplexity is above this |
 | `--lm_dry_run` | off | score only, drop nothing |
 | `--lm_scores` | off | also write `<out_dir>/_lm_filter/<name>.tsv` |
+| `--lm_keep TEXT ...`, `--lm_keep_file F` | none | texts never dropped by the LM filter (see 2.7) |
+| `--lm_keep_mode` | `phrase` | `phrase` = whole text equals an entry, `words` = every word is in the list |
+| `--rep_filter` | off | repetition filter for looping hallucinations (see 2.7.2) |
+| `--rep_action` | `auto` | `auto` / `drop` / `collapse` |
+| `--rep_min_repeats`, `--rep_min_repeats_ngram`, `--rep_max_ngram` | 4, 3, 4 | what counts as a loop |
+| `--rep_min_other_words`, `--rep_keep_copies` | 1, 1 | when a segment is dropped; copies kept when a loop is removed |
+| `--rep_report` | off | write `<out_dir>/_repeat_filter/<name>.tsv` |
 | `--overwrite` | off | redo files whose `.stm` already exists (skipped by default; their `.txt` is still regenerated) |
 | `--write_empty` | off | keep segments with empty ASR text |
 
@@ -166,12 +174,17 @@ Very short ASR outputs (1–2 words) are often wrong: noise, laughter or crossta
 ```bash
 # 1) tune: score without dropping, look at the scores
 python transcribe.py ... --lm_model /path/vi_4gram.bin --lm_dry_run --lm_scores
-#    -> out/_lm_filter/<name>.tsv: start end speaker n_words ppl dropped text
+#    -> out/_lm_filter/<name>.tsv: start end speaker n_words ppl keep_list dropped text
 # 2) apply
 python transcribe.py ... --lm_model /path/vi_4gram.bin --lm_threshold 800
 ```
 - **Threshold:** 1000 is only a starting point. Perplexity depends on the LM (order, vocabulary, training data), so pick it from the dry-run TSVs: sort by `ppl` and find where real words turn into garbage.
-- **Log:** e.g. `LM: 3 scored (<3 words), 2 ppl>1000, -2`.
+- **Keep list (exceptions):** texts that are never dropped, however high their perplexity: `--lm_keep "vâng" "dạ" "đồng ý" "ừm"` and/or `--lm_keep_file keep.txt` (one text per line, `#` starts a comment; both are merged). Entries are normalised the same way as the segments, so `Vâng.` matches `vâng`.
+  - `--lm_keep_mode phrase` (default): the segment's whole text must equal an entry. `vâng ạ` is kept only if `vâng ạ` is listed.
+  - `--lm_keep_mode words`: every word of the segment must appear somewhere in the list. With `vâng`, `ạ`, `dạ` listed, `vâng ạ` and `dạ vâng` are kept.
+  - Listed segments are still scored; the TSV has a `keep_list` column (1 = on the list).
+  - Hydra: `segment.lm_filter.keep=[vâng,dạ,"đồng ý"]`, `segment.lm_filter.keep_file=...`, `segment.lm_filter.keep_mode=words`.
+- **Log:** e.g. `LM: 3 scored (<3 words), 2 ppl>1000 (1 on keep list), -1`.
 - **Hydra scripts:** same settings under `segment.lm_filter.*` (`enabled`, `model`, `min_words`, `threshold`, `dry_run`, `save_scores`, ...), e.g. `python run_asr.py segment.lm_filter.enabled=true segment.lm_filter.model=/path/vi_4gram.bin`. There `save_scores` is on by default (`<stm_dir>/_lm_filter/`).
 - **Without re-running ASR:** `postprocess_stm.py` applies the filter to existing STMs (2.7.1).
 
@@ -190,15 +203,44 @@ python postprocess_stm.py out/meeting1/meeting1.stm --out_dir out/m1_pp --lm_mod
 | `--drop_placeholder` (`--short_text`) | remove `[tiếng nói ngắn]` segments, same result as `--short_action drop` |
 | `--min_dur S` | remove segments shorter than S seconds |
 | `--approach A2\|A3` | overlap de-duplication; default `none`. Only for STMs written with `A1` (A3 output is already de-duplicated) |
-| `--lm_model`, `--lm_min_words`, `--lm_threshold`, `--lm_dry_run`, `--lm_scores` | KenLM filter, as in `transcribe.py` |
+| `--rep_filter`, `--rep_*` | repetition filter, as in `transcribe.py` (2.7.2); runs before the de-duplication |
+| `--lm_model`, `--lm_min_words`, `--lm_threshold`, `--lm_dry_run`, `--lm_scores`, `--lm_keep`, `--lm_keep_file`, `--lm_keep_mode` | KenLM filter and its keep list, as in `transcribe.py` (2.7) |
 | `--write_empty` | keep segments with empty text |
 
 - `--out_dir` must differ from the input folder (inputs are never overwritten).
 - The log shows per file what each step removed, e.g. `m1: 6 -> 3 segs | placeholder -1 | A3: 1 duplicated overlaps | LM: 3 scored (<3 words), 2 ppl>300, -2`.
 
+#### 2.7.2 Repetition filter for looping hallucinations (`--rep_filter`)
+ASR models sometimes loop on noise or silence: `dạ dạ dạ dạ dạ dạ`, `đáo đáo đáo đáo`, `cảm ơn các bạn cảm ơn các bạn cảm ơn các bạn`.
+
+- **What counts as a loop:** the same word repeated back to back at least `--rep_min_repeats` (4) times, or the same 2–4-word phrase at least `--rep_min_repeats_ngram` (3) times. Words are compared after normalisation, so `Đáo, đáo, đáo, đáo.` is a loop. `dạ dạ dạ` (3 times) is left alone as possible real speech.
+- **What happens (`--rep_action auto`, default):**
+
+  | Segment | Result |
+  |---|---|
+  | `dạ dạ dạ dạ dạ dạ` (the whole sentence is a loop) | segment dropped |
+  | `cảm ơn các bạn cảm ơn các bạn cảm ơn các bạn` | segment dropped |
+  | `chúng ta họp dạ dạ dạ dạ dạ dạ dạ dạ` (loop is part of the sentence) | `chúng ta họp dạ`: only the loop is removed |
+  | `... quý tới nhé, cảm ơn cảm ơn cảm ơn cảm ơn` | `... quý tới nhé, cảm ơn` |
+
+  - One copy of the repeated unit is kept, because it is usually real speech. `--rep_keep_copies 0` removes the whole loop (`chúng ta họp`).
+  - `--rep_min_other_words N`: drop the segment when fewer than N words remain outside the loops (default 1 = only when the whole sentence is a loop).
+  - `--rep_action drop` drops every segment that has a loop; `--rep_action collapse` never drops, it only removes the loops.
+- **When it runs:** right after ASR, before overlap de-duplication (loops would confuse the duplicate matching) and before the LM filter. In `postprocess_stm.py` it runs after the short-segment steps, in the same position.
+- **Report:** `--rep_report` writes `_repeat_filter/<name>.tsv` with every changed segment: loops found (`dạ x8`), action, old and new text. The log shows e.g. `repeat: -4 dropped, 3 collapsed`.
+- **Hydra:** `segment.repeat_filter.enabled=true` (+ `action`, `min_repeats`, `min_repeats_ngram`, `max_ngram`, `min_other_words`, `keep_copies`, `save_report`).
+
+```bash
+# smoke test on previous outputs: see what would change
+python postprocess_stm.py out/mtg --out_dir out/mtg_pp --rep_filter --rep_report
+# all text filters together
+python postprocess_stm.py out/mtg --out_dir out/mtg_pp --drop_placeholder --rep_filter \
+    --lm_model /path/vi_4gram.bin --lm_keep_file keep.txt --lm_threshold 800
+```
+
 ### 2.8 Benchmarks and scoring (`run_asr.py`)
 `run_asr.py`, `run_matrix.py` and `run_overlap_bench.py` keep their Hydra interface and nested output folders (`<output.root>/stm/<model>__diar-<rttm_name>__<approach>/`). See `README.md`.
-- **New options:** `segment.short_action` and `segment.lm_filter.*` are available there too, and `run_asr.py` also accepts a single file with `data.wav=... data.rttm=...`.
+- **New options:** `segment.short_action`, `segment.repeat_filter.*` and `segment.lm_filter.*` are available there too, and `run_asr.py` also accepts a single file with `data.wav=... data.rttm=...`.
 - **`data.rttm_name`:** only a label for the output folder name, unless `data.rttm_dir` is not set. In that case it also selects `<benchmark.dir>/rttm-<name>`.
 
 To score against a reference:

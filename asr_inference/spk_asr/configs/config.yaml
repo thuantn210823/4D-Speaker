@@ -50,13 +50,27 @@ segment:
                               #   | decode = decoded like the others (min_dur ignored)
   short_text: "[tiếng nói ngắn]"   # placeholder text ("[...]" is removed by eval normalization)
   pad: 0.0
+  repeat_filter:              # looping hallucinations ("dạ dạ dạ dạ", "cảm ơn cảm ơn cảm ơn"), applied right after ASR
+    enabled: false
+    max_ngram: 4              # loops of 1..4-word units are detected
+    min_repeats: 4            # single word repeated >= 4 times back-to-back ("dạ dạ dạ" = 3 is left alone)
+    min_repeats_ngram: 3      # 2..max_ngram-word phrase repeated >= 3 times
+    action: auto              # auto = whole sentence is the loop -> drop the segment; loop is only part of the
+                              #   sentence -> remove just that part | drop = drop any segment with a loop
+                              #   | collapse = never drop, only remove the repeated parts
+    min_other_words: 1        # auto: drop the segment if fewer words than this remain outside the loops
+    keep_copies: 1            # removing a loop keeps 1 copy: "nhé cảm ơn cảm ơn cảm ơn" -> "nhé cảm ơn"; 0 = remove all
+    save_report: true         # <stm_dir>/_repeat_filter/<uttid>.tsv (changed segments only)
   lm_filter:                  # KenLM perplexity filter, applied LAST (after short-segment handling + de-dup)
     enabled: false            # needs `pip install https://github.com/kpu/kenlm/archive/master.zip`
     model: null               # KenLM .arpa or .bin (Vietnamese, trained on text normalized like below)
     min_words: 3              # only segments with < 3 words (after normalization) are scored
     threshold: 1000.0         # per-word perplexity above this -> segment dropped (tune with dry_run + scores)
     dry_run: false            # true = score and log, drop nothing
-    save_scores: true         # <stm_dir>/_lm_filter/<uttid>.tsv: start end speaker n_words ppl dropped text
+    save_scores: true         # <stm_dir>/_lm_filter/<uttid>.tsv: start end speaker n_words ppl keep_list dropped text
+    keep: []                  # never drop these texts (compared after normalization), e.g. [vâng, dạ, đồng ý, ừm]
+    keep_file: null           # same, one text per line (# comments allowed); merged with `keep`
+    keep_mode: phrase         # phrase = whole text equals an entry | words = every word appears in the list
     lowercase: true           # text normalization before scoring -> match the LM training text
     remove_punct: true
     tone_style: none          # none | old (hòa) | new (hoà)

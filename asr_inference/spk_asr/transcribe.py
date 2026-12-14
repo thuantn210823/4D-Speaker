@@ -58,11 +58,31 @@ def parse_args():
     s.add_argument("--approach", choices=["A1", "A2", "A3", "custom"],
                    help="overlap clean-up after ASR (default A3)")
 
+    r = p.add_argument_group("repetition filter (looping hallucinations like 'dạ dạ dạ dạ'); off unless --rep_filter")
+    r.add_argument("--rep_filter", action="store_true", help="enable it")
+    r.add_argument("--rep_action", choices=["auto", "drop", "collapse"],
+                   help="auto (default): whole sentence is a loop -> drop the segment; loop is part of the sentence "
+                        "-> remove only the loop | drop: drop any segment with a loop | collapse: never drop")
+    r.add_argument("--rep_min_other_words", type=int,
+                   help="auto: drop if fewer words than this remain outside the loops (default 1)")
+    r.add_argument("--rep_min_repeats", type=int, help="single word repeated >= this many times (default 4)")
+    r.add_argument("--rep_min_repeats_ngram", type=int, help="2..4-word phrase repeated >= this many times (default 3)")
+    r.add_argument("--rep_max_ngram", type=int, help="longest repeated phrase looked for, in words (default 4)")
+    r.add_argument("--rep_keep_copies", type=int,
+                   help="copies of the repeated unit kept when a loop is removed (default 1; 0 = remove it all)")
+    r.add_argument("--rep_report", action="store_true",
+                   help="write <out_dir>/_repeat_filter/<name>.tsv with the changed segments")
+
     l = p.add_argument_group("KenLM filter for very short segments (runs after de-dup; off unless --lm_model)")
     l.add_argument("--lm_model", help="KenLM .arpa/.bin -> enables the filter (needs the kenlm package)")
     l.add_argument("--lm_min_words", type=int, help="only segments with fewer words are scored (default 3)")
     l.add_argument("--lm_threshold", type=float, help="drop if perplexity > this (default 1000)")
     l.add_argument("--lm_dry_run", action="store_true", help="score only, drop nothing")
+    l.add_argument("--lm_keep", nargs="+", metavar="TEXT",
+                   help='never drop these texts, e.g. --lm_keep "vâng" "dạ" "đồng ý" "ừm"')
+    l.add_argument("--lm_keep_file", help="never drop the texts in this file (one per line, # comments)")
+    l.add_argument("--lm_keep_mode", choices=["phrase", "words"],
+                   help="phrase (default): whole text equals an entry | words: every word is in the list")
     l.add_argument("--lm_scores", action="store_true",
                    help="also write <out_dir>/_lm_filter/<name>.tsv with the scores (to tune --lm_threshold)")
 
@@ -79,7 +99,12 @@ def parse_args():
         p.error("single-file mode needs both --wav and --rttm")
     if dirs and not (a.wav_dir and a.rttm_dir):
         p.error("directory mode needs both --wav_dir and --rttm_dir")
-    if (a.lm_min_words is not None or a.lm_threshold is not None or a.lm_dry_run or a.lm_scores) and not a.lm_model:
+    rep_opts = [a.rep_action, a.rep_min_other_words, a.rep_min_repeats, a.rep_min_repeats_ngram, a.rep_max_ngram,
+                a.rep_keep_copies]
+    if (any(v is not None for v in rep_opts) or a.rep_report) and not a.rep_filter:
+        p.error("--rep_* options need --rep_filter")
+    if (a.lm_min_words is not None or a.lm_threshold is not None or a.lm_dry_run or a.lm_scores
+            or a.lm_keep or a.lm_keep_file or a.lm_keep_mode) and not a.lm_model:
         p.error("--lm_* options need --lm_model")
     for path, flag, isok in ((a.lm_model, "--lm_model", os.path.isfile),
                              (a.wav, "--wav", os.path.isfile), (a.rttm, "--rttm", os.path.isfile),
@@ -102,6 +127,13 @@ def load_cfg(a):
             overrides.append(f"segment.{key}={v!r}" if isinstance(v, str) else f"segment.{key}={v}")
     if a.approach:
         overrides.append(f"approach={a.approach}")
+    if a.rep_filter:
+        overrides += ["segment.repeat_filter.enabled=true",
+                      f"segment.repeat_filter.save_report={str(a.rep_report).lower()}"]
+        for key in ("action", "min_other_words", "min_repeats", "min_repeats_ngram", "max_ngram", "keep_copies"):
+            v = getattr(a, "rep_" + key)
+            if v is not None:
+                overrides.append(f"segment.repeat_filter.{key}={v}")
     if a.lm_model:
         overrides += ["segment.lm_filter.enabled=true", f"segment.lm_filter.model={os.path.abspath(a.lm_model)!r}",
                       f"segment.lm_filter.dry_run={str(a.lm_dry_run).lower()}",
@@ -110,6 +142,12 @@ def load_cfg(a):
             overrides.append(f"segment.lm_filter.min_words={a.lm_min_words}")
         if a.lm_threshold is not None:
             overrides.append(f"segment.lm_filter.threshold={a.lm_threshold}")
+        if a.lm_keep:  # quoted list -> any text (spaces, diacritics) is safe in the override
+            overrides.append("segment.lm_filter.keep=[" + ",".join(repr(t) for t in a.lm_keep) + "]")
+        if a.lm_keep_file:
+            overrides.append(f"segment.lm_filter.keep_file={os.path.abspath(a.lm_keep_file)!r}")
+        if a.lm_keep_mode:
+            overrides.append(f"segment.lm_filter.keep_mode={a.lm_keep_mode}")
     from hydra.errors import HydraException
     with initialize_config_dir(config_dir=os.path.join(HERE, "configs"), version_base=None):
         try:
