@@ -187,6 +187,11 @@ python transcribe.py ... --lm_model /path/vi_4gram.bin --lm_threshold 800
 - **Log:** e.g. `LM: 3 scored (<3 words), 2 ppl>1000 (1 on keep list), -1`.
 - **Hydra scripts:** same settings under `segment.lm_filter.*` (`enabled`, `model`, `min_words`, `threshold`, `dry_run`, `save_scores`, ...), e.g. `python run_asr.py segment.lm_filter.enabled=true segment.lm_filter.model=/path/vi_4gram.bin`. There `save_scores` is on by default (`<stm_dir>/_lm_filter/`).
 - **Without re-running ASR:** `postprocess_stm.py` applies the filter to existing STMs (2.7.1).
+- **Set it once in the config instead of flags:** in `configs/config.yaml` set `segment.lm_filter.enabled: true`, `model: /abs/path/vi_4gram.bin` (and e.g. `keep_file: keep.txt`, `threshold: 800`). `transcribe.py` and `postprocess_stm.py` then use it with no `--lm_*` flag; the same works for `segment.repeat_filter.enabled: true`.
+  - Flags still override single values for one run (`--lm_threshold 500`, `--lm_keep_file other.txt`); `--no_lm` / `--no_rep_filter` switch a filter off.
+  - Relative paths in the config are looked up in the current folder first, then in `spk_asr/` (use absolute paths if you also run `run_asr.py` from elsewhere).
+  - Score/report TSVs from these two scripts are written only with `--lm_scores` / `--rep_report`; the config's `save_scores` / `save_report` apply to `run_asr.py` / `run_matrix.py`.
+  - The first log line says what will run, e.g. `filters: repeat filter ON (auto, ...) | LM filter ON (/path/vi_4gram.bin, < 3 words, ppl > 800 + keep.txt)`.
 
 #### 2.7.1 Post-processing existing STMs (`postprocess_stm.py`, no audio / no ASR)
 Re-applies the text-only steps to STMs you already have and writes a new `<name>.stm` + `<name>.txt` (Audacity) per input into `--out_dir`. Inputs can be STM files, directories of `*.stm`, or both.

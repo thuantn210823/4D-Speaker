@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Re-run the text-only post-processing on existing STMs (no audio, no ASR) -> new STM + Audacity labels.
 
-Steps, in pipeline order (each optional):
+Steps, in pipeline order (each optional). The repetition / LM filters also run when they are enabled in
+configs/config.yaml (segment.repeat_filter / segment.lm_filter incl. lm_filter.model) - no flag needed then;
+flags override single values, --no_rep_filter / --no_lm switch them off.
   1. --drop_placeholder   remove short-segment placeholders ("[tiếng nói ngắn]")  (= short_action drop)
      --min_dur S          remove segments shorter than S seconds
   2. --rep_filter         looping hallucinations ("dạ dạ dạ dạ"): drop the segment or collapse the loop
@@ -47,44 +49,11 @@ def parse_args():
     d.add_argument("--approach", choices=["none", "A2", "A3"], default="none",
                    help="none (default) | A2 drop the shorter duplicated segment | A3 delete only the repeated words")
 
-    r = p.add_argument_group("repetition filter (looping hallucinations like 'dạ dạ dạ dạ'); off unless --rep_filter")
-    r.add_argument("--rep_filter", action="store_true", help="enable it")
-    r.add_argument("--rep_action", choices=["auto", "drop", "collapse"],
-                   help="auto (default): whole sentence is a loop -> drop the segment; loop is part of the sentence "
-                        "-> remove only the loop | drop: drop any segment with a loop | collapse: never drop")
-    r.add_argument("--rep_min_other_words", type=int,
-                   help="auto: drop if fewer words than this remain outside the loops (default 1)")
-    r.add_argument("--rep_min_repeats", type=int, help="single word repeated >= this many times (default 4)")
-    r.add_argument("--rep_min_repeats_ngram", type=int, help="2..4-word phrase repeated >= this many times (default 3)")
-    r.add_argument("--rep_max_ngram", type=int, help="longest repeated phrase looked for, in words (default 4)")
-    r.add_argument("--rep_keep_copies", type=int,
-                   help="copies of the repeated unit kept when a loop is removed (default 1; 0 = remove it all)")
-    r.add_argument("--rep_report", action="store_true",
-                   help="write <out_dir>/_repeat_filter/<name>.tsv with the changed segments")
-
-    l = p.add_argument_group("KenLM filter (segment.lm_filter.* defaults from configs/config.yaml)")
-    l.add_argument("--lm_model", help="KenLM .arpa/.bin -> enables the filter (needs the kenlm package)")
-    l.add_argument("--lm_min_words", type=int, help="only segments with fewer words are scored (default 3)")
-    l.add_argument("--lm_threshold", type=float, help="drop if perplexity > this (default 1000)")
-    l.add_argument("--lm_dry_run", action="store_true", help="score only, drop nothing")
-    l.add_argument("--lm_keep", nargs="+", metavar="TEXT",
-                   help='never drop these texts, e.g. --lm_keep "vâng" "dạ" "đồng ý" "ừm"')
-    l.add_argument("--lm_keep_file", help="never drop the texts in this file (one per line, # comments)")
-    l.add_argument("--lm_keep_mode", choices=["phrase", "words"],
-                   help="phrase (default): whole text equals an entry | words: every word is in the list")
-    l.add_argument("--lm_scores", action="store_true", help="write <out_dir>/_lm_filter/<name>.tsv")
+    from src.cli_filters import add_filter_args
+    add_filter_args(p)
 
     p.add_argument("--write_empty", action="store_true", help="keep segments with empty text")
     a = p.parse_args()
-    rep_opts = [a.rep_action, a.rep_min_other_words, a.rep_min_repeats, a.rep_min_repeats_ngram, a.rep_max_ngram,
-                a.rep_keep_copies]
-    if (any(v is not None for v in rep_opts) or a.rep_report) and not a.rep_filter:
-        p.error("--rep_* options need --rep_filter")
-    if (a.lm_min_words is not None or a.lm_threshold is not None or a.lm_dry_run or a.lm_scores
-            or a.lm_keep or a.lm_keep_file or a.lm_keep_mode) and not a.lm_model:
-        p.error("--lm_* options need --lm_model")
-    if a.lm_model and not os.path.isfile(a.lm_model):
-        p.error(f"--lm_model not found: {a.lm_model}")
     return a
 
 
@@ -119,30 +88,12 @@ def main():
     from transcribe import write_labels
 
     cfg = OmegaConf.load(os.path.join(HERE, "configs", "config.yaml"))
-    lm = None
-    if a.lm_model:
-        lm_cfg = dict(OmegaConf.to_container(cfg.segment.lm_filter), enabled=True,
-                      model=os.path.abspath(a.lm_model), dry_run=a.lm_dry_run)
-        if a.lm_min_words is not None:
-            lm_cfg["min_words"] = a.lm_min_words
-        if a.lm_threshold is not None:
-            lm_cfg["threshold"] = a.lm_threshold
-        if a.lm_keep:
-            lm_cfg["keep"] = list(lm_cfg.get("keep") or []) + a.lm_keep
-        if a.lm_keep_file:
-            lm_cfg["keep_file"] = os.path.abspath(a.lm_keep_file)
-        if a.lm_keep_mode:
-            lm_cfg["keep_mode"] = a.lm_keep_mode
-        lm = LMFilter.from_cfg(lm_cfg)
+    from src.cli_filters import describe, resolve_filters
+    from src.repeat_filter import RepeatFilter, save_report as save_rep_report, stats as rep_stats
+    rep_cfg, lm_cfg = resolve_filters(a, cfg.segment, lambda m: sys.exit(f"postprocess_stm.py: error: {m}"))
+    log.info("filters: %s", describe(rep_cfg, lm_cfg))
+    rep, lm = RepeatFilter.from_cfg(rep_cfg), LMFilter.from_cfg(lm_cfg)
     match = OmegaConf.to_container(cfg.match)
-    rep = None
-    if a.rep_filter:
-        from src.repeat_filter import RepeatFilter, save_report as save_rep_report, stats as rep_stats
-        rep_cfg = dict(OmegaConf.to_container(cfg.segment.repeat_filter), enabled=True)
-        for key in ("action", "min_other_words", "min_repeats", "min_repeats_ngram", "max_ngram", "keep_copies"):
-            if getattr(a, "rep_" + key) is not None:
-                rep_cfg[key] = getattr(a, "rep_" + key)
-        rep = RepeatFilter.from_cfg(rep_cfg)
 
     paths = collect(a.inputs)
     if not paths:
@@ -169,7 +120,7 @@ def main():
             rows, rrecs = rep(rows, describe=lambda r: dict(start=r["start"], end=r["end"], speaker=r["speaker"]))
             st["rep"] = sum(r["action"] == "drop" for r in rrecs)
             st["rep_col"] = len(rrecs) - st["rep"]
-            if a.rep_report:
+            if rep_cfg['save_report']:
                 save_rep_report(rrecs, os.path.join(a.out_dir, "_repeat_filter", name + ".tsv"))
         if a.approach != "none":
             from src.overlap_bench import apply_methods, find_events
@@ -188,7 +139,7 @@ def main():
         if lm:
             rows, recs = lm(rows, describe=lambda r: dict(start=r["start"], end=r["end"], speaker=r["speaker"]))
             st["lm"] = sum(r["dropped"] for r in recs)
-            if a.lm_scores:
+            if lm_cfg['save_scores']:
                 save_scores(recs, os.path.join(a.out_dir, "_lm_filter", name + ".tsv"))
         st["out"] = len(rows)
         rows.sort(key=lambda r: (r["file"], r["start"], r["end"]))
