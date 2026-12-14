@@ -50,6 +50,18 @@ segment:
                               #   | decode = decoded like the others (min_dur ignored)
   short_text: "[tiếng nói ngắn]"   # placeholder text ("[...]" is removed by eval normalization)
   pad: 0.0
+  lm_filter:                  # KenLM perplexity filter, applied LAST (after short-segment handling + de-dup)
+    enabled: false            # needs `pip install https://github.com/kpu/kenlm/archive/master.zip`
+    model: null               # KenLM .arpa or .bin (Vietnamese, trained on text normalized like below)
+    min_words: 3              # only segments with < 3 words (after normalization) are scored
+    threshold: 1000.0         # per-word perplexity above this -> segment dropped (tune with dry_run + scores)
+    dry_run: false            # true = score and log, drop nothing
+    save_scores: true         # <stm_dir>/_lm_filter/<uttid>.tsv: start end speaker n_words ppl dropped text
+    lowercase: true           # text normalization before scoring -> match the LM training text
+    remove_punct: true
+    tone_style: none          # none | old (hòa) | new (hoà)
+    bos: true
+    eos: true
 
 output:
   root: outputs/${benchmark.name}

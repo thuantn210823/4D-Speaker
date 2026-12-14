@@ -12,6 +12,7 @@ wav + RTTM (same file name)
    (--short_action, see 2.6)
  → cut each segment from the audio, run ASR in batches (sorted by length)
  → overlap clean-up after ASR (approach A1 / A2 / A3 / custom; default A3)
+ → optional KenLM filter: segments with < 3 words and perplexity > threshold are dropped (off by default, see 2.7)
  → STM  (+ DER, cpWER, tcpWER, speaker-independent WER/CER when a reference exists)
 ```
 
@@ -27,6 +28,7 @@ wav + RTTM (same file name)
 | | `src/overlap.py` | `custom`: clean-up before ASR + duplicate check after ASR |
 | | `src/fuzzy.py` | fuzzy Vietnamese syllable matching + Smith-Waterman alignment |
 | ASR models | `src/models/*`, `configs/asr-models/*.yaml` | Cohere 2.0, Whisper (HF / fine-tuned checkpoint), Granite (+LoRA), LightSpeech, dummy |
+| LM filter | `src/lm_filter.py` | KenLM perplexity filter for very short segments |
 | Scoring | `src/metrics.py`, `src/eval_runner.py` | Vietnamese normalisation, frame-based DER (Hungarian speaker mapping), MeetEval cpWER/tcpWER |
 
 ### Overlap clean-up (`approach=`)
@@ -127,6 +129,11 @@ Segments with empty ASR text are left out of both files unless you pass `--write
 | `--short_action` | `placeholder` | `placeholder` / `drop` / `decode` (see 2.6) |
 | `--short_text` | `[tiếng nói ngắn]` | the placeholder text |
 | `--approach` | `A3` | overlap clean-up after ASR: `A1` / `A2` / `A3` / `custom` (section 1) |
+| `--lm_model` | off | KenLM `.arpa`/`.bin`; giving it turns the LM filter on (see 2.7) |
+| `--lm_min_words` | 3 | only segments with fewer words are scored |
+| `--lm_threshold` | 1000 | drop a scored segment if its perplexity is above this |
+| `--lm_dry_run` | off | score only, drop nothing |
+| `--lm_scores` | off | also write `<out_dir>/_lm_filter/<name>.tsv` |
 | `--overwrite` | off | redo files whose `.stm` already exists (skipped by default; their `.txt` is still regenerated) |
 | `--write_empty` | off | keep segments with empty ASR text |
 
@@ -148,9 +155,50 @@ python transcribe.py ... --short_text "[ngắn]"                 # different pla
 - **When the check happens:** after same-speaker merging and long-segment splitting. A short piece that merges into a longer turn of the same speaker is not affected.
 - **Log:** each file's log line shows the count, e.g. `4 -> 2 segs (2 decoded, 2 short: drop)`.
 
-### 2.7 Benchmarks and scoring (`run_asr.py`)
+### 2.7 KenLM filter for very short segments (`--lm_model`)
+Very short ASR outputs (1–2 words) are often wrong: noise, laughter or crosstalk decoded as a random word, or the leftover of a segment shortened by A3 de-duplication. Real short turns ("vâng", "dạ", "đúng rồi") are frequent words, so an n-gram LM gives them a low perplexity, while wrong words usually get a high one.
+
+- **When it runs:** last, after short-segment handling (2.6) and overlap clean-up, just before the STM is written.
+- **Which segments are scored:** text is normalised first (lowercase, punctuation and `[...]` tags removed). Only segments with fewer than `--lm_min_words` (3) words are scored. Longer segments, empty text and the `[tiếng nói ngắn]` placeholder are never touched.
+- **Score:** KenLM per-word perplexity, with `<s>`/`</s>` (same as `kenlm.Model.perplexity`). Above `--lm_threshold` → the segment is dropped.
+- **Requires:** `pip install https://github.com/kpu/kenlm/archive/master.zip` in the env you use, plus a Vietnamese n-gram LM. The LM's training text should be normalised like the filter's input (lowercase, no punctuation; `segment.lm_filter.tone_style` if needed).
+
+```bash
+# 1) tune: score without dropping, look at the scores
+python transcribe.py ... --lm_model /path/vi_4gram.bin --lm_dry_run --lm_scores
+#    -> out/_lm_filter/<name>.tsv: start end speaker n_words ppl dropped text
+# 2) apply
+python transcribe.py ... --lm_model /path/vi_4gram.bin --lm_threshold 800
+```
+- **Threshold:** 1000 is only a starting point. Perplexity depends on the LM (order, vocabulary, training data), so pick it from the dry-run TSVs: sort by `ppl` and find where real words turn into garbage.
+- **Log:** e.g. `LM: 3 scored (<3 words), 2 ppl>1000, -2`.
+- **Hydra scripts:** same settings under `segment.lm_filter.*` (`enabled`, `model`, `min_words`, `threshold`, `dry_run`, `save_scores`, ...), e.g. `python run_asr.py segment.lm_filter.enabled=true segment.lm_filter.model=/path/vi_4gram.bin`. There `save_scores` is on by default (`<stm_dir>/_lm_filter/`).
+- **Without re-running ASR:** `postprocess_stm.py` applies the filter to existing STMs (2.7.1).
+
+#### 2.7.1 Post-processing existing STMs (`postprocess_stm.py`, no audio / no ASR)
+Re-applies the text-only steps to STMs you already have and writes a new `<name>.stm` + `<name>.txt` (Audacity) per input into `--out_dir`. Inputs can be STM files, directories of `*.stm`, or both.
+
+```bash
+# smoke test on previous outputs: drop placeholders, score + filter with the LM, keep the scores
+python postprocess_stm.py out/mtg --out_dir out/mtg_pp --drop_placeholder \
+    --lm_model /path/vi_4gram.bin --lm_dry_run --lm_scores
+python postprocess_stm.py out/meeting1/meeting1.stm --out_dir out/m1_pp --lm_model /path/vi_4gram.bin --lm_threshold 800
+```
+
+| Option | Effect (steps run in this order) |
+|---|---|
+| `--drop_placeholder` (`--short_text`) | remove `[tiếng nói ngắn]` segments, same result as `--short_action drop` |
+| `--min_dur S` | remove segments shorter than S seconds |
+| `--approach A2\|A3` | overlap de-duplication; default `none`. Only for STMs written with `A1` (A3 output is already de-duplicated) |
+| `--lm_model`, `--lm_min_words`, `--lm_threshold`, `--lm_dry_run`, `--lm_scores` | KenLM filter, as in `transcribe.py` |
+| `--write_empty` | keep segments with empty text |
+
+- `--out_dir` must differ from the input folder (inputs are never overwritten).
+- The log shows per file what each step removed, e.g. `m1: 6 -> 3 segs | placeholder -1 | A3: 1 duplicated overlaps | LM: 3 scored (<3 words), 2 ppl>300, -2`.
+
+### 2.8 Benchmarks and scoring (`run_asr.py`)
 `run_asr.py`, `run_matrix.py` and `run_overlap_bench.py` keep their Hydra interface and nested output folders (`<output.root>/stm/<model>__diar-<rttm_name>__<approach>/`). See `README.md`.
-- **New options:** `segment.short_action` is available there too, and `run_asr.py` also accepts a single file with `data.wav=... data.rttm=...`.
+- **New options:** `segment.short_action` and `segment.lm_filter.*` are available there too, and `run_asr.py` also accepts a single file with `data.wav=... data.rttm=...`.
 - **`data.rttm_name`:** only a label for the output folder name, unless `data.rttm_dir` is not set. In that case it also selects `<benchmark.dir>/rttm-<name>`.
 
 To score against a reference:

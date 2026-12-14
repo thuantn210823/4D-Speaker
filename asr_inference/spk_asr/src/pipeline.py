@@ -10,6 +10,7 @@ import soundfile as sf
 from .overlap import dedup_partial_overlaps, resolve_overlaps
 from .segments import merge_same_speaker, read_rttm, split_long
 from .stm import write_stm
+from .lm_filter import LMFilter, save_scores
 
 log = logging.getLogger("spk_asr")
 DIAR_SIDECAR = "_diar_rttm_dir.txt"   # remembers which RTTM dir produced the segments (used for DER)
@@ -84,6 +85,8 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
     short_action = seg.get("short_action", "placeholder")
     if short_action not in SHORT_ACTIONS:
         raise ValueError(f"segment.short_action must be one of {SHORT_ACTIONS}, got {short_action!r}")
+    lm_cfg = seg.get("lm_filter") or {}
+    lm = LMFilter.from_cfg(lm_cfg)  # KenLM perplexity filter for < min_words segments (runs last), or None
     todo_ids = [u for u in ids if overwrite or not os.path.exists(os.path.join(stm_dir, u + ".stm"))]
     log.info("%s %d files (%d already done) -> %s", tag, len(ids), len(ids) - len(todo_ids), stm_dir)
     bs = model.batch_size
@@ -141,10 +144,22 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
             srt, ev = find_events(rows)
             outs, dec = apply_methods(srt, ev, dict(match))
             rows = [r for r in outs[approach] if write_empty or r["text"].strip()]
+            if lm:
+                rows, recs = lm(rows, describe=lambda r: dict(start=r["start"], end=r["end"], speaker=r["speaker"]))
             write_rows(rows, os.path.join(stm_dir, uttid + ".stm"))
             ov_msg = f" | {approach}: {len(ev)} head/tail overlaps, {sum(d['is_dup'] for d in dec)} duplicated"
         else:
+            if lm:
+                segs, recs = lm(segs, get=lambda x: x.text,
+                                describe=lambda x: dict(start=x.start, end=x.end, speaker=x.speaker))
             write_stm(os.path.join(stm_dir, uttid + ".stm"), uttid, segs, channel, write_empty)
+        if lm:
+            n_drop = sum(r["dropped"] for r in recs)
+            ov_msg += (f" | LM: {len(recs)} scored (<{lm.min_words} words), "
+                       f"{sum(r['ppl'] > lm.threshold for r in recs)} ppl>{lm.threshold:g}, -{n_drop}"
+                       + (" (dry run)" if lm.dry_run else ""))
+            if lm_cfg.get("save_scores", False):
+                save_scores(recs, os.path.join(stm_dir, "_lm_filter", uttid + ".tsv"))
         log.info("%s [%d/%d] %s: %d -> %d segs (%d decoded, %d short: %s)%s, %.1fs audio, %.1fs", tag, k,
                  len(todo_ids), uttid, n_raw, len(segs), len(todo), n_short, short_action, ov_msg,
                  len(audio) / sr, time.time() - t0)

@@ -58,6 +58,14 @@ def parse_args():
     s.add_argument("--approach", choices=["A1", "A2", "A3", "custom"],
                    help="overlap clean-up after ASR (default A3)")
 
+    l = p.add_argument_group("KenLM filter for very short segments (runs after de-dup; off unless --lm_model)")
+    l.add_argument("--lm_model", help="KenLM .arpa/.bin -> enables the filter (needs the kenlm package)")
+    l.add_argument("--lm_min_words", type=int, help="only segments with fewer words are scored (default 3)")
+    l.add_argument("--lm_threshold", type=float, help="drop if perplexity > this (default 1000)")
+    l.add_argument("--lm_dry_run", action="store_true", help="score only, drop nothing")
+    l.add_argument("--lm_scores", action="store_true",
+                   help="also write <out_dir>/_lm_filter/<name>.tsv with the scores (to tune --lm_threshold)")
+
     o = p.add_argument_group("output")
     o.add_argument("--overwrite", action="store_true", help="redo files whose .stm already exists")
     o.add_argument("--write_empty", action="store_true", help="keep segments with empty ASR text")
@@ -71,7 +79,10 @@ def parse_args():
         p.error("single-file mode needs both --wav and --rttm")
     if dirs and not (a.wav_dir and a.rttm_dir):
         p.error("directory mode needs both --wav_dir and --rttm_dir")
-    for path, flag, isok in ((a.wav, "--wav", os.path.isfile), (a.rttm, "--rttm", os.path.isfile),
+    if (a.lm_min_words is not None or a.lm_threshold is not None or a.lm_dry_run or a.lm_scores) and not a.lm_model:
+        p.error("--lm_* options need --lm_model")
+    for path, flag, isok in ((a.lm_model, "--lm_model", os.path.isfile),
+                             (a.wav, "--wav", os.path.isfile), (a.rttm, "--rttm", os.path.isfile),
                              (a.wav_dir, "--wav_dir", os.path.isdir), (a.rttm_dir, "--rttm_dir", os.path.isdir)):
         if path and not isok(path):
             p.error(f"{flag} not found: {path}")
@@ -91,6 +102,14 @@ def load_cfg(a):
             overrides.append(f"segment.{key}={v!r}" if isinstance(v, str) else f"segment.{key}={v}")
     if a.approach:
         overrides.append(f"approach={a.approach}")
+    if a.lm_model:
+        overrides += ["segment.lm_filter.enabled=true", f"segment.lm_filter.model={os.path.abspath(a.lm_model)!r}",
+                      f"segment.lm_filter.dry_run={str(a.lm_dry_run).lower()}",
+                      f"segment.lm_filter.save_scores={str(a.lm_scores).lower()}"]
+        if a.lm_min_words is not None:
+            overrides.append(f"segment.lm_filter.min_words={a.lm_min_words}")
+        if a.lm_threshold is not None:
+            overrides.append(f"segment.lm_filter.threshold={a.lm_threshold}")
     from hydra.errors import HydraException
     with initialize_config_dir(config_dir=os.path.join(HERE, "configs"), version_base=None):
         try:
