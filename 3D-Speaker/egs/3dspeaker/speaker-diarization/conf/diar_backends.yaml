@@ -48,6 +48,14 @@ overlap:
   # name: pyannote            # pyannote-audio community-1 segmentation
   # model: /models/pyannote/speaker-diarization-community-1   # local path (no token needed) or HF id
   # subfolder: segmentation
+  # BETA, all off by default (= original). Against fragmented output: speaker switches / tiny pieces where
+  # there is no real overlap. See README "Overlap post-processing (beta)".
+  # beta:
+  #   keep_single: true        # no overlap (count <= 1): keep the clustering label; segmentation only ADDS a 2nd speaker
+  #   min_overlap_dur: 0.3     # overlaps (count >= 2) shorter than this (s) are ignored
+  #   min_map_ratio: 0.5       # map a local speaker only if >= 50% of its active frames match the cluster
+  #   smooth_dur: 0.3          # moving average (s) on speaker scores before choosing the speakers per frame
+  #   min_seg_dur: 0.3         # drop a speaker run shorter than this (s) when another speaker covers it
 
 # ---------------- clustering ----------------
 cluster:

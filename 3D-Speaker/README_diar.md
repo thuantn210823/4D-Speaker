@@ -460,3 +460,113 @@ egs/3dspeaker/speaker-diarization/
   conf/diar_cache.yaml                      config for the local cascade/cache models
   run_audio.sh, local/*.py                  staged recipe (--backend_conf)
 ```
+
+## 9. Beta features (testing)
+
+> **Status: beta, for testing.** Last updated **2026-12-15**. Every option below is **off by default**: without
+> them, all commands give exactly the same output as the stable version described in sections 1–8.
+> Remove the option (or the `beta:` block) to go back to the stable behaviour.
+
+### 9.1 What changed compared with the previous version
+
+| Date | Area | Change | Files | Default |
+|---|---|---|---|---|
+| 2026-12-15 | Overlap detection (`--include_overlap`) | New `overlap.beta` options against fragmented output (speaker switches / pieces < 0.3 s where nobody overlaps): keep the clustering speaker outside overlaps, minimum overlap length, stricter track mapping, score smoothing, minimum run length | `speakerlab/bin/infer_diarization.py`, `conf/diar_backends.yaml` (commented example) | off |
+| 2026-12-15 | DOVER-Lap fusion | New `--trust SYSTEM` (+ `--names`, `--trust_min_dur`): in single-speaker regions where the systems disagree on who speaks, one chosen system decides. Also removes the tie case (e.g. 0.2 + 0.3 vs 0.5) that output two speakers (fake overlap) | `speakerlab/bin/dover_lap_fusion.py`, `speakerlab/dover_lap/src/{doverlap,label_mapping,label_voting}.py`, `speakerlab/dover_lap/src/voting/average.py` | off |
+| 2026-12-15 | Tools | New read-only `rttm_stats.py`: fragmentation statistics to compare outputs side by side | `speakerlab/bin/rttm_stats.py` (new) | — |
+
+Why: user feedback on the meeting-note output: *"Có hiện tượng bị cắt vụn: trong 1 đoạn khoảng 2-3s thậm chí là
+không overlap, nhưng lại có 2-3 speakers và bị cắt thành các segment rất ngắn <0.2/0.3s"*, and the request to let
+DOVER-Lap trust one system instead of picking blindly when the systems disagree.
+
+Tested so far on synthetic data only (no real audio yet). With all options off, the outputs were checked to be
+identical to the previous version (overlap post-processing: same frame matrix; DOVER-Lap: byte-identical RTTMs
+for several seeds, weights and 2/3 systems).
+
+### 9.2 Overlap post-processing (`overlap.beta`)
+
+User feedback: in 2–3 s with **no real overlap**, the output can switch between 2–3 speakers in pieces
+shorter than 0.2–0.3 s. Causes found in `post_process`:
+1. Each ~17 ms frame re-chooses its speakers from the segmentation scores, **also where there is no overlap**
+   (count = 1), so the segmentation can overrule the clustering inside a turn, and the winner can flip frame
+   by frame when two speakers score about the same.
+2. A segmentation track is mapped to a clustered speaker with only one shared frame as evidence.
+3. Very short bursts of count = 2 become overlaps; there is no minimum duration.
+
+Beta options in the backend YAML, **all off by default** (output identical to before):
+
+```yaml
+overlap:
+  name: segmentation3
+  beta:
+    keep_single: true        # count <= 1: keep the clustering label; segmentation only ADDS a 2nd speaker in overlap
+    min_overlap_dur: 0.3     # count >= 2 runs shorter than this (s) -> count = 1
+    min_map_ratio: 0.5       # map a local track only if >= 50% of its active frames match the clustered speaker
+    smooth_dur: 0.3          # moving average (s) on the speaker scores used for ranking (no flip-flopping)
+    min_seg_dur: 0.3         # drop a speaker run shorter than this (s) if another speaker covers all of it
+```
+
+- `keep_single` + `min_overlap_dur` is the suggested starting point. On a synthetic test (A/B flicker inside
+  A's turn + one real 1 s overlap) they removed all fake pieces and kept the real overlap.
+- `min_seg_dur` never removes speech time: a run is dropped only where another speaker is active on every frame.
+- Unknown keys are rejected (typo protection). Only `infer_diarization.py` uses these options; the recipe's
+  `local/refine_with_OD.py` still runs the original logic.
+- Measure the effect with `speakerlab/bin/rttm_stats.py` (9.4).
+
+### 9.3 DOVER-Lap trust mode (`--trust`)
+
+When the vote gives **one** speaker in a region but the systems name **different** speakers there, DOVER-Lap
+picks by weighted vote. With weights such as 0.2/0.3/0.5 (eres2netv2/redimnet2/nemotron), "eres2netv2 +
+redimnet2 vs nemotron" is a tie (0.5 vs 0.5), and both speakers are output: a **fake overlap**.
+`--trust SYSTEM` lets one system decide *who* speaks in those regions:
+
+```bash
+python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ \
+    --names eres2netv2 redimnet2 nemotron --weight_type custom --custom_weight 0.2 0.3 0.5 \
+    --trust nemotron --out fused_trust/
+```
+
+| Option | Meaning |
+|---|---|
+| `--trust SYSTEM` | name (from `--names`, default: folder / file name of each `--hyps` entry) or 1-based index. Off by default |
+| `--trust_min_dur S` | only regions at least S seconds long are decided by trust (default 0 = all) |
+
+- The trusted system has 1 speaker in the region → that speaker; several → the best-voted of them; none (it is
+  silent there) → normal vote.
+- Independent of the weights: the vote still decides **how many** speakers (overlap or not); trust only decides
+  **who** in single-speaker regions. Real overlaps (2 speakers voted) are unchanged.
+- Each recording logs e.g. `trust=nemotron: 37 single-speaker disagreement region(s) (12.4 s) decided by trust,
+  5 (1.2 s) left to the vote`. The result no longer depends on `--random_seed` in those regions.
+- Known (not changed): the vote counts speakers as `round(sum of weights)`, and numpy rounds 0.5 down to 0. With
+  0.2/0.3/0.5, speech found only by eres2netv2 + redimnet2 (0.5) or only by nemotron (0.5) is **dropped** from
+  the output.
+
+### 9.4 Fragmentation statistics (`rttm_stats.py`)
+
+Read-only comparison of RTTM outputs, one column set per system (file, directory or list):
+
+```bash
+python speakerlab/bin/rttm_stats.py out_orig/ out_beta/ fused_vote/ fused_trust/ \
+    --names orig overlap_beta vote trust          # --per_file for one row per recording
+```
+
+Columns: `segs`, segments `<0.2s` / `<0.3s` / `<0.5s`, `spk`, `speech_min`, `ovl_%` (overlap as % of speech),
+`chg/min` (speaker changes per speech minute), `busy3s` (3 s windows with >= 3 speakers) and `busy3s_noov`
+(the same without any overlap: the reported "2–3 speakers in 2–3 s" symptom).
+
+### 9.5 Suggested test
+
+```bash
+# A) overlap beta: same recordings, without / with the beta block
+python speakerlab/bin/infer_diarization.py --wav wavs.list --out_dir out_orig --include_overlap --backend_conf conf/diar_backends.yaml
+python speakerlab/bin/infer_diarization.py --wav wavs.list --out_dir out_beta --include_overlap --backend_conf conf/diar_backends_beta.yaml
+# B) DOVER-Lap: vote vs trust
+python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ --names eres2netv2 redimnet2 nemotron \
+    --weight_type custom --custom_weight 0.2 0.3 0.5 --out fused_vote/
+python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ --names eres2netv2 redimnet2 nemotron \
+    --weight_type custom --custom_weight 0.2 0.3 0.5 --trust nemotron --out fused_trust/
+# C) compare, then score DER if a reference exists, and listen to the reported recordings
+python speakerlab/bin/rttm_stats.py out_orig/ out_beta/ fused_vote/ fused_trust/ --names orig beta vote trust
+python speakerlab/bin/compute_der_pyannote.py --ref ref_dir/ --hyp fused_trust/
+```
+(`conf/diar_backends_beta.yaml` = a copy of `diar_backends.yaml` with the `beta:` block uncommented.)

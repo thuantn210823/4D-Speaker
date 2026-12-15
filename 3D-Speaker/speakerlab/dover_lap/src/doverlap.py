@@ -20,15 +20,23 @@ class DOVERLap:
         dover_weight: Optional[float] = 0.1,
         custom_weight: Optional[List[str]] = None,
         gaussian_filter_std: float = 0.01,
+        trust_index: Optional[int] = None,
+        trust_min_dur: float = 0.0,
+        stats: Optional[dict] = None,
     ) -> List[List[Turn]]:
+        """trust_index (BETA, not upstream): index into turns_list of the system to trust when the
+        systems disagree on WHO speaks in a single-speaker region (see WeightedAverageVoting)."""
 
         # Label mapping stage
-        mapped_turns_list, weights = LabelMapping.get_mapped_turns_list(
+        mapped_turns_list, weights, order = LabelMapping.get_mapped_turns_list(
             turns_list,
             file_id,
             method=label_mapping,
             second_maximal=second_maximal,
+            return_order=True,
         )
+        if trust_index is not None:
+            trust_index = order.index(trust_index)  # position after a possible re-sort
 
         # Compute weights based on rank
         if weight_type == "rank":
@@ -47,6 +55,9 @@ class DOVERLap:
             voting_method,
             weights,
             gaussian_filter_std=gaussian_filter_std,
+            trust_index=trust_index,
+            trust_min_dur=trust_min_dur,
+            stats=stats,
         )
         # Merge consecutive turns with the same label
         combined_turns_list = merge_turns(combined_turns_list)

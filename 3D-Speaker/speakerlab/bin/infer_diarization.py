@@ -87,6 +87,8 @@ class Diarization3Dspeaker():
 
         self.device = self.normalize_device(device)
         self.include_overlap = include_overlap
+        # BETA (off by default): overlap.beta.* in the backend YAML, see _check_overlap_beta / post_process
+        self.overlap_beta = _check_overlap_beta((overlap_conf or {}).get('beta'))
 
         self.embedder = build_embedder(backend_conf.get('embedding'), self.device, model_cache_dir, hf_access_token)
         self.vad_model = build_vad(backend_conf.get('vad'), self.device, model_cache_dir)
@@ -193,14 +195,25 @@ class Diarization3Dspeaker():
         return speaker_num, output_field_labels
 
     def post_process(self, output_field_labels, speaker_num, segmentations, count):
+        # BETA options (self.overlap_beta); with all of them off this is the original algorithm.
+        beta = getattr(self, 'overlap_beta', None) or {}
         num_frames = len(count)
-        cluster_frames = np.zeros((num_frames, speaker_num))
         frame_windows = count.sliding_window
+        frame_step = frame_windows.step
+        count_data = np.asarray(count.data).reshape(num_frames)
+        if beta.get('min_overlap_dur', 0) > 0:
+            # short bursts of count>=2 -> count=1 (no overlap shorter than min_overlap_dur)
+            count_data = count_data.copy()
+            for s, e in _runs(count_data >= 2):
+                if (e - s) * frame_step < beta['min_overlap_dur']:
+                    count_data[s:e] = 1
+        cluster_frames = np.zeros((num_frames, speaker_num))
         for i in output_field_labels:
             cluster_frames[frame_windows.closest_frame(i[0]+frame_windows.duration/2)\
                 :frame_windows.closest_frame(i[1]+frame_windows.duration/2)\
                     , i[2]] = 1.0
 
+        min_map_ratio = beta.get('min_map_ratio', 0)
         activations = np.zeros((num_frames, speaker_num))
         num_chunks, num_frames_per_chunk, num_classes = segmentations.data.shape
         for i, (c, data) in enumerate(segmentations):
@@ -226,23 +239,54 @@ class Diarization3Dspeaker():
             for j in range(len(row_index)):
                 r = row_index[j]
                 c = col_index[j]
-                if cost_matrix[r, c] > 0:
+                if cost_matrix[r, c] > 0 and (min_map_ratio <= 0 or
+                                              cost_matrix[r, c] >= min_map_ratio * data[:, r].sum()):
                     align_chunk_cluster_frames[:, c] = np.maximum(
                             data[:, r], align_chunk_cluster_frames[:, c]
                             )
             activations[start_frame:end_frame] += align_chunk_cluster_frames
 
+        rank_activations = activations
+        if beta.get('smooth_dur', 0) > 0:
+            # moving average used only for RANKING -> the per-frame winner cannot flip every few frames;
+            # a speaker still needs its own activation > 0 on a frame to be chosen there
+            from scipy.ndimage import uniform_filter1d
+            width = max(1, int(round(beta['smooth_dur'] / frame_step)))
+            rank_activations = uniform_filter1d(activations, size=width, axis=0, mode='nearest')
+
         # correct activations according to count_data
-        sorted_speakers = np.argsort(-activations, axis=-1)
+        sorted_speakers = np.argsort(-rank_activations, axis=-1)
         binary = np.zeros_like(activations)
-        for t, ((_, c), speakers) in enumerate(zip(count, sorted_speakers)):
-            cur_max_spk_num = min(speaker_num, c.item())
+        for t, speakers in enumerate(sorted_speakers):
+            cur_max_spk_num = min(speaker_num, int(count_data[t]))
             for i in range(cur_max_spk_num):
                 if activations[t, speakers[i]] > 0:
                     binary[t, speakers[i]] = 1.0
 
+        if beta.get('keep_single', False):
+            # the clustering decides WHO speaks; segmentation only ADDS speakers where count >= 2
+            for t in np.nonzero(cluster_frames.sum(-1) > 0)[0]:
+                row = cluster_frames[t].copy()
+                extra = int(count_data[t]) - int(row.sum())
+                for k in sorted_speakers[t]:
+                    if extra <= 0:
+                        break
+                    if row[k] == 0 and activations[t, k] > 0:
+                        row[k] = 1.0
+                        extra -= 1
+                binary[t] = row
+
         supplement_field = (binary.sum(-1)==0) & (cluster_frames.sum(-1)!=0)
         binary[supplement_field] = cluster_frames[supplement_field]
+
+        if beta.get('min_seg_dur', 0) > 0:
+            # drop a speaker's short run if another speaker is active on all of its frames (no speech lost)
+            for k in range(binary.shape[1]):
+                for s, e in _runs(binary[:, k] > 0):
+                    if (e - s) * frame_step < beta['min_seg_dur']:
+                        others = np.delete(binary[s:e], k, axis=1).sum(-1) > 0
+                        if others.all():
+                            binary[s:e, k] = 0.0
         return binary
 
     def binary_to_segs(self, binary, timestamps, threshold=0.5):
@@ -307,6 +351,33 @@ class Diarization3Dspeaker():
         else:
             assert isinstance(device, torch.device)
         return device
+
+OVERLAP_BETA_KEYS = {'keep_single': False, 'min_overlap_dur': 0.0, 'min_map_ratio': 0.0,
+                     'smooth_dur': 0.0, 'min_seg_dur': 0.0}
+
+
+def _check_overlap_beta(beta):
+    """overlap.beta from the backend YAML -> dict with every key (defaults = off = original behaviour)."""
+    beta = dict(beta or {})
+    unknown = set(beta) - set(OVERLAP_BETA_KEYS)
+    if unknown:
+        raise ValueError("unknown overlap.beta key(s) %s; supported: %s" % (sorted(unknown), sorted(OVERLAP_BETA_KEYS)))
+    out = dict(OVERLAP_BETA_KEYS)
+    for k, v in beta.items():
+        out[k] = bool(v) if k == 'keep_single' else float(v or 0.0)
+        if k != 'keep_single' and out[k] < 0:
+            raise ValueError("overlap.beta.%s must be >= 0" % k)
+    return out
+
+
+def _runs(mask):
+    """Boolean array -> list of (start, end) index runs where it is True (end exclusive)."""
+    mask = np.asarray(mask, dtype=bool)
+    if not mask.any():
+        return []
+    d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
+    return list(zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]))
+
 
 def get_valid_field(count):
     valid_field = []

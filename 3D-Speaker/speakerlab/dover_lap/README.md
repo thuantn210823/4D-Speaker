@@ -11,4 +11,10 @@ Changes from upstream:
   upstream always uses Hungarian mapping; if `spy-der` is not installed, greedy mapping is used instead
   (with a warning). Explicit `--label_mapping hungarian` still requires `spy-der`.
 
+- BETA (not upstream, off by default): trust mode. `DOVERLap.combine_turns_list(..., trust_index=k)` makes
+  system `k` decide WHO speaks in regions where the vote gives one speaker but the systems disagree
+  (`src/voting/average.py`). `LabelMapping.get_mapped_turns_list(..., return_order=True)` also returns the
+  system order after mapping, so the trusted system is found after the Hungarian re-sort. With
+  `trust_index=None` the output is identical to upstream.
+
 Command-line entry point: `speakerlab/bin/dover_lap_fusion.py`.

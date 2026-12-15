@@ -19,6 +19,9 @@ class LabelVoting:
         voting_method: Optional[str] = "average",
         weights: Optional[np.array] = None,
         gaussian_filter_std: float = 0.01,
+        trust_index: Optional[int] = None,
+        trust_min_dur: float = 0.0,
+        stats: Optional[dict] = None,
     ) -> List[Turn]:
         """
         Implements combination using the DOVER-Lap label voting method.
@@ -29,6 +32,7 @@ class LabelVoting:
             - `hmm`: use a HMM-based voting method
         :param weights, hypothesis weights to use for rank weighting
         :param gaussian_filter_std, standard deviation of Gaussian filter to apply
+        :param trust_index, trust_min_dur, stats: BETA trust mode, see WeightedAverageVoting
         :return: combined turns
         """
         regions, start_end = cls.__get_regions(turns_list, weights)
@@ -38,7 +42,9 @@ class LabelVoting:
         else:
             raise ValueError("Unknown voting method: {}".format(voting_method))
 
-        combined_turns_list = voter.get_combined_turns(regions, start_end, file_id)
+        combined_turns_list = voter.get_combined_turns(
+            regions, start_end, file_id, trust_index=trust_index, trust_min_dur=trust_min_dur, stats=stats
+        )
 
         return combined_turns_list
 

@@ -23,6 +23,10 @@ Examples
 
   # directories of recordings, three systems, one RTTM per recording
   python speakerlab/bin/dover_lap_fusion.py --hyps out_spectral/ out_vbx/ out_ahc/ --out out_fused/
+
+  # BETA: when the systems disagree on WHO speaks in a single-speaker region, follow nemotron
+  python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ --names eres2netv2 redimnet2 nemotron \
+      --weight_type custom --custom_weight 0.2 0.3 0.5 --trust nemotron --out fused/
 """
 
 import argparse
@@ -81,11 +85,13 @@ def load_system(path, uri_from):
     return out
 
 
-def combine_recording(turns_list, weights, uri, args):
-    """turns_list: one list of turns per system (systems that have this recording)."""
+def combine_recording(turns_list, weights, uri, args, trust_pos=None):
+    """turns_list: one list of turns per system (systems that have this recording).
+    trust_pos: BETA, position in turns_list of the trusted system (None = off)."""
     order = list(range(len(turns_list)))
     random.shuffle(order)  # as upstream: randomise the system order (ties); weights follow the systems
     turns_list = [turns_list[i] for i in order]
+    stats = {}
     kwargs = dict(
         label_mapping=args.label_mapping,
         second_maximal=args.second_maximal,
@@ -94,12 +100,45 @@ def combine_recording(turns_list, weights, uri, args):
         dover_weight=args.dover_weight,
         gaussian_filter_std=args.gaussian_filter_std,
     )
+    if trust_pos is not None:
+        kwargs.update(trust_index=order.index(trust_pos), trust_min_dur=args.trust_min_dur, stats=stats)
     if args.weight_type == 'custom':
         # Voting counts speakers per region as round(sum of weights), so weights must sum to 1.
         # Normalise here (also when a recording is missing from some systems).
         w = np.array([weights[i] for i in order], dtype=float)
         kwargs['custom_weight'] = list(w / w.sum())
-    return DOVERLap.combine_turns_list(turns_list, uri, **kwargs)
+    turns = DOVERLap.combine_turns_list(turns_list, uri, **kwargs)
+    if trust_pos is not None:
+        print("  trust=%s: %d single-speaker disagreement region(s) (%.1f s) decided by trust, "
+              "%d (%.1f s) left to the vote (trusted system silent there)"
+              % (args.trust_name, stats.get('trust_regions', 0), stats.get('trust_dur', 0.0),
+                 stats.get('vote_regions', 0), stats.get('vote_dur', 0.0)), file=sys.stderr)
+    return turns
+
+
+def default_names(hyps):
+    """Folder name for a directory, file name without extension for a file; the parent folder name
+    instead when files share a name (sysA/m1.rttm, sysB/m1.rttm -> sysA, sysB)."""
+    names = [os.path.basename(os.path.normpath(h)) if os.path.isdir(h)
+             else os.path.splitext(os.path.basename(h))[0] for h in hyps]
+    if len(set(names)) < len(names):
+        names = [os.path.basename(os.path.dirname(os.path.abspath(h))) if not os.path.isdir(h) else n
+                 for h, n in zip(hyps, names)]
+    return names
+
+
+def resolve_trust(trust, names):
+    """--trust: 1-based index into --hyps, or a name from --names (default names = --hyps base names)."""
+    if trust is None:
+        return None
+    if trust.isdigit():
+        k = int(trust) - 1
+        if not 0 <= k < len(names):
+            sys.exit("[ERROR] --trust %s: give 1..%d" % (trust, len(names)))
+        return k
+    if trust in names:
+        return names.index(trust)
+    sys.exit("[ERROR] --trust %s: not a system name (%s) or index 1..%d" % (trust, ', '.join(names), len(names)))
 
 
 def main():
@@ -123,6 +162,14 @@ def main():
     parser.add_argument('--gaussian_filter_std', type=float, default=0.5,
                         help='std of the Gaussian smoothing before voting (default 0.5; ~0.1 for fast '
                              'turn-taking; 0.01 = almost none)')
+    parser.add_argument('--names', nargs='+', default=None,
+                        help='one name per --hyps entry, same order (default: base name of each entry); used by --trust')
+    parser.add_argument('--trust', default=None,
+                        help='BETA: system to trust (name or 1-based index) when the vote gives ONE speaker in a '
+                             'region but the systems disagree on who it is. Independent of the weights; the vote '
+                             'still decides how many speakers. Default: off (original DOVER-Lap)')
+    parser.add_argument('--trust_min_dur', type=float, default=0.0,
+                        help='BETA: only regions at least this long (s) are decided by --trust (default 0 = all)')
     parser.add_argument('--channel', type=int, default=1, help='channel id written in the output RTTM')
     parser.add_argument('--random_seed', type=int, default=0)
     args = parser.parse_args()
@@ -134,6 +181,16 @@ def main():
             sys.exit("[ERROR] --weight_type custom needs one --custom_weight per --hyps entry")
         if any(w <= 0 for w in args.custom_weight):
             sys.exit("[ERROR] --custom_weight values must be > 0")
+    names = args.names or default_names(args.hyps)
+    if len(names) != len(args.hyps):
+        sys.exit("[ERROR] --names needs one name per --hyps entry")
+    if len(set(names)) != len(names) and args.trust and not args.trust.isdigit():
+        sys.exit("[ERROR] system names are not unique (%s): pass --names" % ', '.join(names))
+    trust_k = resolve_trust(args.trust, names)
+    args.trust_name = names[trust_k] if trust_k is not None else None
+    if trust_k is not None:
+        print("[BETA] trust mode: %s decides who speaks in single-speaker regions where systems disagree"
+              % args.trust_name, file=sys.stderr)
     random.seed(args.random_seed)
     np.random.seed(args.random_seed)
 
@@ -154,7 +211,7 @@ def main():
 
     fused = OrderedDict()
     for uri in all_uris:
-        turns_list, weights, names = [], [], []
+        turns_list, weights, sys_idx = [], [], []
         for k, s in enumerate(systems):
             turns = s.get(uri)
             if not turns:
@@ -165,7 +222,7 @@ def main():
             if turns:
                 turns_list.append(turns)
                 weights.append(args.custom_weight[k] if args.custom_weight else None)
-                names.append(args.hyps[k])
+                sys_idx.append(k)
         if not turns_list:
             print("[WARN] %s: no speech in any system, skipped" % uri, file=sys.stderr)
             continue
@@ -175,7 +232,14 @@ def main():
             fused[uri] = turns_list[0]  # nothing to combine
             continue
         print("Combining %s (%d systems)" % (uri, len(turns_list)), file=sys.stderr)
-        fused[uri] = combine_recording(turns_list, weights, uri, args)
+        trust_pos = None
+        if trust_k is not None:
+            if trust_k in sys_idx:
+                trust_pos = sys_idx.index(trust_k)
+            else:
+                print("[WARN] %s: trusted system %s has no speech here; plain vote" % (uri, args.trust_name),
+                      file=sys.stderr)
+        fused[uri] = combine_recording(turns_list, weights, uri, args, trust_pos)
 
     if args.out.endswith('.rttm'):
         out_dir = os.path.dirname(os.path.abspath(args.out))

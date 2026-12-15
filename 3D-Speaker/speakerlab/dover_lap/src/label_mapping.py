@@ -26,11 +26,15 @@ class LabelMapping:
         file_id: str,
         method: Optional[str] = "greedy",
         second_maximal: Optional[bool] = False,
+        return_order: bool = False,
     ) -> List[List[Turn]]:
         """
         This function takes turns list from all RTTMs and applies an n-dimensional
         matching approximation algorithm to map all to a common label space.
+        return_order (not upstream): also return `order`, where mapped_turns_list[i] comes from
+        turns_list[order[i]] (Hungarian mapping re-sorts the systems).
         """
+        input_turns_list = turns_list
 
         # Upstream DOVER-Lap always uses Hungarian mapping for 2 systems. It needs `spy-der`;
         # if that is not installed, 2 systems fall back to greedy mapping (with a warning).
@@ -81,4 +85,7 @@ class LabelMapping:
                     )
             mapped_turns_list.append(mapped_turns)
 
+        if return_order:
+            order = [next(j for j, t in enumerate(input_turns_list) if t is turns) for turns in turns_list]
+            return mapped_turns_list, weights, order
         return mapped_turns_list, weights
