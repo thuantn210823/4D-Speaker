@@ -24,8 +24,8 @@ class DOVERLap:
         trust_min_dur: float = 0.0,
         stats: Optional[dict] = None,
     ) -> List[List[Turn]]:
-        """trust_index (BETA, not upstream): index into turns_list of the system to trust when the
-        systems disagree on WHO speaks in a single-speaker region (see WeightedAverageVoting)."""
+        """trust_index (BETA, not upstream): index into turns_list of the system to trust in regions
+        where EVERY system has exactly one speaker; other regions use the vote (see WeightedAverageVoting)."""
 
         # Label mapping stage
         mapped_turns_list, weights, order = LabelMapping.get_mapped_turns_list(

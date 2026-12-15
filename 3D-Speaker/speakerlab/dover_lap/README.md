@@ -12,7 +12,8 @@ Changes from upstream:
   (with a warning). Explicit `--label_mapping hungarian` still requires `spy-der`.
 
 - BETA (not upstream, off by default): trust mode. `DOVERLap.combine_turns_list(..., trust_index=k)` makes
-  system `k` decide WHO speaks in regions where the vote gives one speaker but the systems disagree
+  system `k` decide the speaker of single-speaker regions (every system has exactly one speaker) where ALL
+  systems name different speakers after label mapping (e.g. 0/1/2); all other regions (incl. 2-vs-1) keep the original weighted vote
   (`src/voting/average.py`). `LabelMapping.get_mapped_turns_list(..., return_order=True)` also returns the
   system order after mapping, so the trusted system is found after the Hungarian re-sort. With
   `trust_index=None` the output is identical to upstream.

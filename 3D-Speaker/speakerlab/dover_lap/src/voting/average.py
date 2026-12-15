@@ -22,10 +22,12 @@ class WeightedAverageVoting:
             The value in cell (t, k, n) represents the weight speaker `k` in region `t`
             contributed by hypothesis `n`.
         :param start_end, list of start and end times for each region
-        :param trust_index, BETA (not upstream): hypothesis to trust. In a region where the vote gives ONE
-            speaker but the hypotheses name different (mapped) speakers, the trusted hypothesis decides who:
-            its speaker if it has one there, the best-voted of its speakers if it has several, the normal
-            vote if it is silent there. The number of speakers (overlap or not) is still decided by the vote.
+        :param trust_index, BETA (not upstream): hypothesis to trust. Works on the MAPPED labels (after label
+            mapping, so speaker k means the same person in every hypothesis). Applies ONLY to regions where
+            every hypothesis has exactly one speaker AND every hypothesis names a DIFFERENT mapped speaker
+            (e.g. 0 / 1 / 2 for three systems); there the output is the trusted hypothesis's speaker. Every
+            other region (full or partial agreement such as 0 / 0 / 1, some hypothesis silent, some hypothesis
+            overlapping) is decided by the original weighted vote.
         :param trust_min_dur, BETA: only regions at least this long (s) are decided by trust
         :param stats, optional dict filled with trust counters
         """
@@ -51,27 +53,28 @@ class WeightedAverageVoting:
         # rankdata() sorts in ascending order.
         spk_ranks_matrix = rankdata(-1 * regions, axis=1, method="min")
 
-        # BETA trust mode: chosen speakers per region (None = original rank rule)
+        # BETA trust mode: region -> trusted speaker (regions not in the dict use the original rank rule).
+        # `raw` holds MAPPED speaker labels, so a disagreement here is a real disagreement after mapping.
         trusted = {}
         if trust_index is not None:
             eps = 1e-6
-            n_trust = n_vote = 0
-            dur_trust = dur_vote = 0.0
-            for i in range(len(spk_ranks_matrix)):
-                if num_spks[i] != 1:
-                    continue
-                named = np.nonzero(raw[i].sum(axis=1) > eps)[0]  # speakers named by any hypothesis
+            active = raw > eps                                   # (T, K, N): mapped speaker k named by hyp n
+            single = (active.sum(axis=1) == 1).all(axis=1)       # every hypothesis has exactly one speaker
+            # ... and ALL hypotheses name DIFFERENT mapped speakers (N hyps -> N distinct speakers).
+            # A partial disagreement (e.g. 2 vs 1) is left to the original vote.
+            differ = active.any(axis=2).sum(axis=1) == raw.shape[2]
+            n_trust = n_short = 0
+            dur_trust = 0.0
+            for i in np.nonzero(single & differ)[0]:
                 dur = float(start_end[i, 1] - start_end[i, 0])
-                if len(named) < 2 or dur < trust_min_dur:
-                    continue  # all systems agree (or region too short): plain vote
-                mine = np.nonzero(raw[i, :, trust_index] > eps)[0]
-                if len(mine) == 0:
-                    n_vote += 1; dur_vote += dur  # trusted system silent here -> vote
+                if dur < trust_min_dur:
+                    n_short += 1
                     continue
-                trusted[i] = int(mine[np.argmax(regions[i, mine])]) if len(mine) > 1 else int(mine[0])
+                trusted[i] = int(np.nonzero(active[i, :, trust_index])[0][0])
                 n_trust += 1; dur_trust += dur
             if stats is not None:
-                stats.update(trust_regions=n_trust, trust_dur=dur_trust, vote_regions=n_vote, vote_dur=dur_vote)
+                stats.update(trust_regions=n_trust, trust_dur=dur_trust, short_regions=n_short,
+                             vote_regions=len(start_end) - n_trust)
 
         # Create turns list by combining the regions and start_end
         combined_turns_list = []

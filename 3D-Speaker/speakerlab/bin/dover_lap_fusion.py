@@ -24,7 +24,8 @@ Examples
   # directories of recordings, three systems, one RTTM per recording
   python speakerlab/bin/dover_lap_fusion.py --hyps out_spectral/ out_vbx/ out_ahc/ --out out_fused/
 
-  # BETA: when the systems disagree on WHO speaks in a single-speaker region, follow nemotron
+  # BETA: after label mapping, in single-speaker regions where ALL systems name different speakers
+  # (e.g. 0 / 1 / 2), follow nemotron's speaker (all other regions, incl. 2-vs-1: original vote); with --trust, output turns < 0.1 s are removed (--min_dur)
   python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ --names eres2netv2 redimnet2 nemotron \
       --weight_type custom --custom_weight 0.2 0.3 0.5 --trust nemotron --out fused/
 """
@@ -109,11 +110,35 @@ def combine_recording(turns_list, weights, uri, args, trust_pos=None):
         kwargs['custom_weight'] = list(w / w.sum())
     turns = DOVERLap.combine_turns_list(turns_list, uri, **kwargs)
     if trust_pos is not None:
-        print("  trust=%s: %d single-speaker disagreement region(s) (%.1f s) decided by trust, "
-              "%d (%.1f s) left to the vote (trusted system silent there)"
+        print("  trust=%s: %d single-speaker region(s) (%.1f s) where all systems name different speakers "
+              "(after label mapping) -> trusted speaker; %d region(s) left to the original vote%s"
               % (args.trust_name, stats.get('trust_regions', 0), stats.get('trust_dur', 0.0),
-                 stats.get('vote_regions', 0), stats.get('vote_dur', 0.0)), file=sys.stderr)
-    return turns
+                 stats.get('vote_regions', 0),
+                 ' (%d disagreement(s) shorter than --trust_min_dur)' % stats['short_regions']
+                 if stats.get('short_regions') else ''), file=sys.stderr)
+    return drop_short(turns, args.min_dur, uri)
+
+
+def drop_short(turns, min_dur, uri):
+    """Remove output turns shorter than min_dur seconds, then join turns of the same speaker separated by a
+    gap shorter than min_dur (so removing a tiny piece does not leave a hole inside a turn). 0 = keep all."""
+    if min_dur <= 0:
+        return turns
+    kept = [t for t in turns if t.offset - t.onset >= min_dur]
+    removed = sum(t.offset - t.onset for t in turns) - sum(t.offset - t.onset for t in kept)
+    out, n_join = [], 0
+    for t in sorted(kept, key=lambda t: (t.file_id, str(t.speaker_id), t.onset)):
+        p = out[-1] if out else None
+        if p is not None and p.file_id == t.file_id and p.speaker_id == t.speaker_id \
+                and t.onset - p.offset < min_dur:
+            out[-1] = Turn(p.onset, max(p.offset, t.offset), speaker_id=p.speaker_id, file_id=p.file_id)
+            n_join += 1
+        else:
+            out.append(t)
+    if len(kept) < len(turns) or n_join:
+        print("  min_dur=%.2fs: removed %d turn(s) (%.2f s), joined %d same-speaker gap(s)"
+              % (min_dur, len(turns) - len(kept), removed, n_join), file=sys.stderr)
+    return sorted(out, key=lambda t: (t.onset, t.offset))
 
 
 def default_names(hyps):
@@ -165,11 +190,15 @@ def main():
     parser.add_argument('--names', nargs='+', default=None,
                         help='one name per --hyps entry, same order (default: base name of each entry); used by --trust')
     parser.add_argument('--trust', default=None,
-                        help='BETA: system to trust (name or 1-based index) when the vote gives ONE speaker in a '
-                             'region but the systems disagree on who it is. Independent of the weights; the vote '
-                             'still decides how many speakers. Default: off (original DOVER-Lap)')
+                        help='BETA: system to trust (name or 1-based index). After label mapping, in regions where '
+                             'every system has exactly one speaker and ALL name different speakers (e.g. 0/1/2), the '
+                             'output is the trusted system\'s speaker; all other regions (incl. 2-vs-1) use the '
+                             'original weighted vote. Independent of the weights. Default: off (original DOVER-Lap)')
     parser.add_argument('--trust_min_dur', type=float, default=0.0,
                         help='BETA: only regions at least this long (s) are decided by --trust (default 0 = all)')
+    parser.add_argument('--min_dur', type=float, default=None,
+                        help='remove output turns shorter than this (s), then join same-speaker turns separated by a '
+                             'shorter gap. Default: 0.1 with --trust, otherwise 0 (keep all, as upstream)')
     parser.add_argument('--channel', type=int, default=1, help='channel id written in the output RTTM')
     parser.add_argument('--random_seed', type=int, default=0)
     args = parser.parse_args()
@@ -187,10 +216,15 @@ def main():
     if len(set(names)) != len(names) and args.trust and not args.trust.isdigit():
         sys.exit("[ERROR] system names are not unique (%s): pass --names" % ', '.join(names))
     trust_k = resolve_trust(args.trust, names)
+    if args.min_dur is None:
+        args.min_dur = 0.1 if trust_k is not None else 0.0
+    if args.min_dur < 0:
+        sys.exit("[ERROR] --min_dur must be >= 0")
     args.trust_name = names[trust_k] if trust_k is not None else None
     if trust_k is not None:
-        print("[BETA] trust mode: %s decides who speaks in single-speaker regions where systems disagree"
-              % args.trust_name, file=sys.stderr)
+        print("[BETA] trust mode: %s decides single-speaker regions where all mapped speakers differ; "
+              "other regions: vote; output turns < %.2f s removed" % (args.trust_name, args.min_dur),
+              file=sys.stderr)
     random.seed(args.random_seed)
     np.random.seed(args.random_seed)
 
@@ -229,7 +263,7 @@ def main():
         if len(turns_list) < len(systems):
             print("[WARN] %s: only in %d of %d systems" % (uri, len(turns_list), len(systems)), file=sys.stderr)
         if len(turns_list) == 1:
-            fused[uri] = turns_list[0]  # nothing to combine
+            fused[uri] = drop_short(turns_list[0], args.min_dur, uri)  # nothing to combine
             continue
         print("Combining %s (%d systems)" % (uri, len(turns_list)), file=sys.stderr)
         trust_pos = None

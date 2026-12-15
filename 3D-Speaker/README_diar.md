@@ -463,7 +463,7 @@ egs/3dspeaker/speaker-diarization/
 
 ## 9. Beta features (testing)
 
-> **Status: beta, for testing.** Last updated **2026-12-15**. Every option below is **off by default**: without
+> **Status: beta, for testing.** Last updated **2026-12-15** (rev 2). Every option below is **off by default**: without
 > them, all commands give exactly the same output as the stable version described in sections 1–8.
 > Remove the option (or the `beta:` block) to go back to the stable behaviour.
 
@@ -473,6 +473,7 @@ egs/3dspeaker/speaker-diarization/
 |---|---|---|---|---|
 | 2026-12-15 | Overlap detection (`--include_overlap`) | New `overlap.beta` options against fragmented output (speaker switches / pieces < 0.3 s where nobody overlaps): keep the clustering speaker outside overlaps, minimum overlap length, stricter track mapping, score smoothing, minimum run length | `speakerlab/bin/infer_diarization.py`, `conf/diar_backends.yaml` (commented example) | off |
 | 2026-12-15 | DOVER-Lap fusion | New `--trust SYSTEM` (+ `--names`, `--trust_min_dur`): in single-speaker regions where the systems disagree on who speaks, one chosen system decides. Also removes the tie case (e.g. 0.2 + 0.3 vs 0.5) that output two speakers (fake overlap) | `speakerlab/bin/dover_lap_fusion.py`, `speakerlab/dover_lap/src/{doverlap,label_mapping,label_voting}.py`, `speakerlab/dover_lap/src/voting/average.py` | off |
+| 2026-12-15 (rev 2) | DOVER-Lap fusion | Trust rule narrowed: after label mapping, trust applies **only** to single-speaker regions (every system has exactly one speaker) where **all** systems name **different** mapped speakers (e.g. 0 / 1 / 2); all other regions (full agreement, 2-vs-1, a system silent, a system overlapping) use the original vote. New `--min_dur` (default **0.1 s with `--trust`**, 0 otherwise): removes output turns shorter than this and joins same-speaker gaps shorter than this | `speakerlab/bin/dover_lap_fusion.py`, `speakerlab/dover_lap/src/voting/average.py` | off |
 | 2026-12-15 | Tools | New read-only `rttm_stats.py`: fragmentation statistics to compare outputs side by side | `speakerlab/bin/rttm_stats.py` (new) | — |
 
 Why: user feedback on the meeting-note output: *"Có hiện tượng bị cắt vụn: trong 1 đoạn khoảng 2-3s thậm chí là
@@ -515,10 +516,10 @@ overlap:
 
 ### 9.3 DOVER-Lap trust mode (`--trust`)
 
-When the vote gives **one** speaker in a region but the systems name **different** speakers there, DOVER-Lap
-picks by weighted vote. With weights such as 0.2/0.3/0.5 (eres2netv2/redimnet2/nemotron), "eres2netv2 +
-redimnet2 vs nemotron" is a tie (0.5 vs 0.5), and both speakers are output: a **fake overlap**.
-`--trust SYSTEM` lets one system decide *who* speaks in those regions:
+DOVER-Lap first **maps the speaker labels** of all systems to one common label set (so "speaker 1" is the same
+person in every system). After that, some regions are heard as **one** speaker by every system, but **every** system
+names a **different** (mapped) speaker there, e.g. eres2netv2 → 0, redimnet2 → 1, nemotron → 2. There is no
+majority, so the weighted vote is close to arbitrary. `--trust SYSTEM` makes one system decide the speaker in those regions:
 
 ```bash
 python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ \
@@ -530,16 +531,26 @@ python speakerlab/bin/dover_lap_fusion.py --hyps eres/ redimnet/ nemotron/ \
 |---|---|
 | `--trust SYSTEM` | name (from `--names`, default: folder / file name of each `--hyps` entry) or 1-based index. Off by default |
 | `--trust_min_dur S` | only regions at least S seconds long are decided by trust (default 0 = all) |
+| `--min_dur S` | remove output turns shorter than S seconds, then join same-speaker turns separated by a gap shorter than S (so no hole is left inside a turn). Default **0.1 with `--trust`**, 0 (keep all, as before) without it |
 
-- The trusted system has 1 speaker in the region → that speaker; several → the best-voted of them; none (it is
-  silent there) → normal vote.
-- Independent of the weights: the vote still decides **how many** speakers (overlap or not); trust only decides
-  **who** in single-speaker regions. Real overlaps (2 speakers voted) are unchanged.
-- Each recording logs e.g. `trust=nemotron: 37 single-speaker disagreement region(s) (12.4 s) decided by trust,
-  5 (1.2 s) left to the vote`. The result no longer depends on `--random_seed` in those regions.
+Which rule decides each region (regions are cut at every boundary of every system):
+
+| Region (after label mapping) | Decided by |
+|---|---|
+| Every system has exactly **one** speaker and **all** name **different** speakers (0 / 1 / 2) | the **trusted** system's speaker (`--trust redimnet2` → 1) |
+| Every system has one speaker, full or partial agreement (0 / 0 / 0, 0 / 0 / 1) | original vote |
+| Any system is silent there, or any system has 2+ speakers (overlap) | original vote, unchanged |
+
+- Trust does not depend on the weights, and it never creates or removes overlap: overlap only comes from the
+  vote, in regions where some system already reports overlap.
+- Each recording logs e.g. `trust=nemotron: 12 single-speaker region(s) (8.4 s) where all systems name
+  different speakers (after label mapping) -> trusted speaker; 65 region(s) left to the original vote`, and,
+  if any, `min_dur=0.10s: removed 3 turn(s) (0.17 s), joined 2 same-speaker gap(s)`.
+- Synthetic check: a 0.05 s flip of the trusted system inside another speaker's turn is removed and the turn is
+  joined again (6–7 s + 7.05–12 s → 6–12 s).
 - Known (not changed): the vote counts speakers as `round(sum of weights)`, and numpy rounds 0.5 down to 0. With
   0.2/0.3/0.5, speech found only by eres2netv2 + redimnet2 (0.5) or only by nemotron (0.5) is **dropped** from
-  the output.
+  the output. Such regions have a silent system, so trust does not apply to them.
 
 ### 9.4 Fragmentation statistics (`rttm_stats.py`)
 
