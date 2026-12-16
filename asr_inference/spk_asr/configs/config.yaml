@@ -50,6 +50,15 @@ segment:
                               #   | decode = decoded like the others (min_dur ignored)
   short_text: "[tiếng nói ngắn]"   # placeholder text ("[...]" is removed by eval normalization)
   pad: 0.0
+  script_filter:              # keep only Vietnamese/English text (Chinese etc. hallucinations), right after ASR
+    enabled: false
+    action: auto              # auto = remove the foreign text; drop the segment if < min_words words remain
+                              #   | remove = never drop | drop = drop any segment with foreign text
+    min_words: 1
+    fold_latin: true          # Müller -> Muller, naïve -> naive, ＯＫ -> OK (Latin letters Vietnamese does not use);
+                              #   false = remove such words instead
+    extra_chars: ""           # extra allowed characters, e.g. "°%€"
+    save_report: true         # <stm_dir>/_script_filter/<uttid>.tsv (changed segments only)
   repeat_filter:              # looping hallucinations ("dạ dạ dạ dạ", "cảm ơn cảm ơn cảm ơn"), applied right after ASR
     enabled: false
     max_ngram: 4              # loops of 1..4-word units are detected

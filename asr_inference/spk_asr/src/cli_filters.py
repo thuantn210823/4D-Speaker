@@ -1,10 +1,12 @@
-"""Command-line options for the text filters (repetition + KenLM), shared by transcribe.py and postprocess_stm.py.
+"""Command-line options for the text filters (script + repetition + KenLM), shared by transcribe.py and
+postprocess_stm.py.
 
-configs/config.yaml (segment.repeat_filter / segment.lm_filter) gives the defaults; flags override them:
-  - a filter runs if it is enabled in the config OR turned on by a flag (--rep_filter / --lm_model),
-    and --no_rep_filter / --no_lm switch it off for one run;
-  - other --rep_* / --lm_* flags override single config values;
-  - report/score TSVs are written only with --rep_report / --lm_scores (config save_* is for run_asr.py),
+configs/config.yaml (segment.script_filter / repeat_filter / lm_filter) gives the defaults; flags override them:
+  - a filter runs if it is enabled in the config OR turned on by a flag (--script_filter / --rep_filter /
+    --lm_model), and --no_script_filter / --no_rep_filter / --no_lm switch it off for one run;
+  - other --script_* / --rep_* / --lm_* flags override single config values;
+  - report/score TSVs are written only with --script_report / --rep_report / --lm_scores (config save_* is for
+    run_asr.py),
     so --out_dir holds only <name>.stm and <name>.txt by default.
 """
 import os
@@ -14,6 +16,20 @@ REP_KEYS = ("action", "min_other_words", "min_repeats", "min_repeats_ngram", "ma
 
 
 def add_filter_args(p):
+    s = p.add_argument_group("script filter (keep only Vietnamese/English text, e.g. remove Chinese hallucinations); "
+                             "default: segment.script_filter in configs/config.yaml")
+    s.add_argument("--script_filter", action="store_true", help="turn it on (even if the config has enabled: false)")
+    s.add_argument("--no_script_filter", action="store_true", help="turn it off (even if the config has enabled: true)")
+    s.add_argument("--script_action", choices=["auto", "remove", "drop"],
+                   help="auto (default): remove the foreign text, drop the segment if nothing is left | remove: never "
+                        "drop | drop: drop any segment with foreign text")
+    s.add_argument("--script_min_words", type=int, help="auto: drop if fewer words than this remain (default 1)")
+    s.add_argument("--no_fold_latin", action="store_true",
+                   help="remove words with Latin letters Vietnamese does not use (default: fold them, Müller -> Muller)")
+    s.add_argument("--script_extra_chars", help='extra allowed characters, e.g. "°%%€"')
+    s.add_argument("--script_report", action="store_true",
+                   help="write <out_dir>/_script_filter/<name>.tsv with the changed segments")
+
     r = p.add_argument_group("repetition filter (looping hallucinations like 'dạ dạ dạ dạ'); "
                              "default: segment.repeat_filter in configs/config.yaml")
     r.add_argument("--rep_filter", action="store_true", help="turn it on (even if the config has enabled: false)")
@@ -59,9 +75,28 @@ def _path(x):
 
 def resolve_filters(a, seg_cfg, error):
     """a: argparse namespace; seg_cfg: the config's `segment` (DictConfig/dict); error: callable(msg) that exits.
-    Returns (repeat_filter dict, lm_filter dict), both with `enabled` resolved and file paths made absolute."""
+    Returns (script_filter dict, repeat_filter dict, lm_filter dict), all with `enabled` resolved and file paths
+    made absolute."""
     from omegaconf import OmegaConf
     to = lambda c: OmegaConf.to_container(c, resolve=True) if OmegaConf.is_config(c) else dict(c or {})
+
+    sc = to(seg_cfg.get("script_filter"))
+    if a.script_filter and a.no_script_filter:
+        error("--script_filter and --no_script_filter together")
+    sc["enabled"] = (bool(sc.get("enabled")) or a.script_filter) and not a.no_script_filter
+    if a.script_action is not None:
+        sc["action"] = a.script_action
+    if a.script_min_words is not None:
+        sc["min_words"] = a.script_min_words
+    if a.no_fold_latin:
+        sc["fold_latin"] = False
+    if a.script_extra_chars is not None:
+        sc["extra_chars"] = a.script_extra_chars
+    sc["save_report"] = a.script_report
+    sc_flags = [a.script_action is not None, a.script_min_words is not None, a.no_fold_latin,
+                a.script_extra_chars is not None, a.script_report]
+    if any(sc_flags) and not sc["enabled"]:
+        error("--script_* options need the script filter on: --script_filter, or segment.script_filter.enabled: true")
 
     rep = to(seg_cfg.get("repeat_filter"))
     if a.rep_filter and a.no_rep_filter:
@@ -108,11 +143,13 @@ def resolve_filters(a, seg_cfg, error):
             error(f"KenLM model not found: {lm['model']}")
         if lm.get("keep_file") and not os.path.isfile(lm["keep_file"]):
             error(f"keep file not found: {lm['keep_file']}")
-    return rep, lm
+    return sc, rep, lm
 
 
-def describe(rep, lm):
+def describe(sc, rep, lm):
     """One log line saying which filters will run."""
+    s = (f"script filter ON ({sc.get('action', 'auto')}, "
+         + ("fold latin" if sc.get("fold_latin", True) else "remove foreign latin") + ") | ") if sc["enabled"] else ""
     r = (f"repeat filter ON ({rep.get('action')}, >= {rep.get('min_repeats')}x word / "
          f"{rep.get('min_repeats_ngram')}x phrase)") if rep["enabled"] else "repeat filter off"
     if lm["enabled"]:
@@ -122,4 +159,4 @@ def describe(rep, lm):
              + (f", keep: {keep[0]} texts" if keep[0] else "") + (f" + {keep[1]}" if keep[1] else "") + ")")
     else:
         m = "LM filter off"
-    return f"{r} | {m}"
+    return f"{s}{r} | {m}"

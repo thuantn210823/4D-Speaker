@@ -102,12 +102,12 @@ def load_cfg(a):
             msg = str(e).splitlines()[0]
             sys.exit(f"config error: {msg}\n  model settings are in configs/asr-models/{a.model}.yaml; "
                      "--asr KEY=VALUE only changes existing keys (nested: --asr model.device=cuda:1)")
-    # text filters: config defaults + --rep_* / --lm_* flags (see src/cli_filters.py)
+    # text filters: config defaults + --script_* / --rep_* / --lm_* flags (see src/cli_filters.py)
     from omegaconf import open_dict
     from src.cli_filters import resolve_filters
-    rep, lm = resolve_filters(a, cfg.segment, lambda m: sys.exit(f"transcribe.py: error: {m}"))
+    sc, rep, lm = resolve_filters(a, cfg.segment, lambda m: sys.exit(f"transcribe.py: error: {m}"))
     with open_dict(cfg):
-        cfg.segment.repeat_filter, cfg.segment.lm_filter = rep, lm
+        cfg.segment.script_filter, cfg.segment.repeat_filter, cfg.segment.lm_filter = sc, rep, lm
     return cfg
 
 
@@ -139,7 +139,7 @@ def main():
     from src.cli_filters import describe
     log.info("model %s | segment %s | approach %s", a.model,
              OmegaConf.to_container(cfg.segment), cfg.approach)
-    log.info("filters: %s", describe(cfg.segment.repeat_filter, cfg.segment.lm_filter))
+    log.info("filters: %s", describe(cfg.segment.script_filter, cfg.segment.repeat_filter, cfg.segment.lm_filter))
     todo = [u for u in ids if a.overwrite or not os.path.exists(os.path.join(a.out_dir, u + ".stm"))]
     if todo:
         model = instantiate(cfg.asr, _convert_="all")

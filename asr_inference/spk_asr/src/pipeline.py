@@ -12,6 +12,7 @@ from .segments import merge_same_speaker, read_rttm, split_long
 from .stm import write_stm
 from .lm_filter import LMFilter, save_scores
 from .repeat_filter import RepeatFilter, save_report as save_rep_report, stats as rep_stats
+from .script_filter import ScriptFilter, save_report as save_sc_report, stats as sc_stats
 
 log = logging.getLogger("spk_asr")
 DIAR_SIDECAR = "_diar_rttm_dir.txt"   # remembers which RTTM dir produced the segments (used for DER)
@@ -90,6 +91,8 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
     lm = LMFilter.from_cfg(lm_cfg)  # KenLM perplexity filter for < min_words segments (runs last), or None
     rep_cfg = seg.get("repeat_filter") or {}
     rep = RepeatFilter.from_cfg(rep_cfg)  # looping hallucinations ("dạ dạ dạ dạ"), right after ASR, or None
+    sc_cfg = seg.get("script_filter") or {}
+    sc = ScriptFilter.from_cfg(sc_cfg)  # non-Vietnamese/English text (e.g. Chinese), first after ASR, or None
     todo_ids = [u for u in ids if overwrite or not os.path.exists(os.path.join(stm_dir, u + ".stm"))]
     log.info("%s %d files (%d already done) -> %s", tag, len(ids), len(ids) - len(todo_ids), stm_dir)
     bs = model.batch_size
@@ -136,10 +139,16 @@ def transcribe_set(model, audio_dir, rttm_dir, stm_dir, seg, sr=16000, audio_ext
             for i, t in zip(idx, model.transcribe([crops[i] for i in idx], sr)):
                 todo[i].text = t
         rep_msg = ""
+        if sc:
+            segs, srecs = sc(segs, get=lambda x: x.text, set_=lambda x, t: setattr(x, "text", t),
+                             describe=lambda x: dict(start=x.start, end=x.end, speaker=x.speaker))
+            rep_msg += " | " + sc_stats(srecs)
+            if sc_cfg.get("save_report", False):
+                save_sc_report(srecs, os.path.join(stm_dir, "_script_filter", uttid + ".tsv"))
         if rep:
             segs, rrecs = rep(segs, get=lambda x: x.text, set_=lambda x, t: setattr(x, "text", t),
                               describe=lambda x: dict(start=x.start, end=x.end, speaker=x.speaker))
-            rep_msg = " | " + rep_stats(rrecs)
+            rep_msg += " | " + rep_stats(rrecs)
             if rep_cfg.get("save_report", False):
                 save_rep_report(rrecs, os.path.join(stm_dir, "_repeat_filter", uttid + ".tsv"))
         if ov.get("enabled", False) and ov.get("partial", "text_check") == "text_check":

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Re-run the text-only post-processing on existing STMs (no audio, no ASR) -> new STM + Audacity labels.
 
-Steps, in pipeline order (each optional). The repetition / LM filters also run when they are enabled in
-configs/config.yaml (segment.repeat_filter / segment.lm_filter incl. lm_filter.model) - no flag needed then;
-flags override single values, --no_rep_filter / --no_lm switch them off.
+Steps, in pipeline order (each optional). The script / repetition / LM filters also run when they are enabled
+in configs/config.yaml (segment.script_filter / repeat_filter / lm_filter incl. lm_filter.model) - no flag needed
+then; flags override single values, --no_script_filter / --no_rep_filter / --no_lm switch them off.
   1. --drop_placeholder   remove short-segment placeholders ("[tiếng nói ngắn]")  (= short_action drop)
      --min_dur S          remove segments shorter than S seconds
+  1b. --script_filter     keep only Vietnamese/English text: remove Chinese etc., fold Müller -> Muller
   2. --rep_filter         looping hallucinations ("dạ dạ dạ dạ"): drop the segment or collapse the loop
   3. --approach A2|A3     overlap de-duplication (only for STMs written with A1 / raw ASR; A3 output is
                           already de-duplicated)
@@ -16,11 +17,13 @@ Inputs: STM files and/or directories of *.stm (mixed is fine). Each input <name>
   <out_dir>/<name>.txt   Audacity labels: <start>\t<end>\t<speaker>: <text>
   <out_dir>/_lm_filter/<name>.tsv   with --lm_scores
   <out_dir>/_repeat_filter/<name>.tsv   with --rep_report
+  <out_dir>/_script_filter/<name>.tsv   with --script_report
 
 Examples:
   python postprocess_stm.py out/meeting1/meeting1.stm --out_dir pp --drop_placeholder
   python postprocess_stm.py out/mtg --out_dir pp --lm_model vi_4gram.bin --lm_dry_run --lm_scores
   python postprocess_stm.py out/mtg --out_dir pp --rep_filter --rep_report
+  python postprocess_stm.py out/mtg --out_dir pp --script_filter --script_report
   python postprocess_stm.py out/mtg --out_dir pp --drop_placeholder --rep_filter --lm_model vi_4gram.bin --lm_threshold 800
 """
 import argparse
@@ -90,9 +93,10 @@ def main():
     cfg = OmegaConf.load(os.path.join(HERE, "configs", "config.yaml"))
     from src.cli_filters import describe, resolve_filters
     from src.repeat_filter import RepeatFilter, save_report as save_rep_report, stats as rep_stats
-    rep_cfg, lm_cfg = resolve_filters(a, cfg.segment, lambda m: sys.exit(f"postprocess_stm.py: error: {m}"))
-    log.info("filters: %s", describe(rep_cfg, lm_cfg))
-    rep, lm = RepeatFilter.from_cfg(rep_cfg), LMFilter.from_cfg(lm_cfg)
+    from src.script_filter import ScriptFilter, save_report as save_sc_report, stats as sc_stats
+    sc_cfg, rep_cfg, lm_cfg = resolve_filters(a, cfg.segment, lambda m: sys.exit(f"postprocess_stm.py: error: {m}"))
+    log.info("filters: %s", describe(sc_cfg, rep_cfg, lm_cfg))
+    sc, rep, lm = ScriptFilter.from_cfg(sc_cfg), RepeatFilter.from_cfg(rep_cfg), LMFilter.from_cfg(lm_cfg)
     match = OmegaConf.to_container(cfg.match)
 
     paths = collect(a.inputs)
@@ -100,7 +104,7 @@ def main():
         sys.exit("no STM files found")
     os.makedirs(a.out_dir, exist_ok=True)
     out_abs = os.path.abspath(a.out_dir)
-    tot = dict(inp=0, ph=0, short=0, rep=0, rep_col=0, dedup=0, lm=0, empty=0, out=0)
+    tot = dict(inp=0, ph=0, short=0, sc=0, sc_chg=0, rep=0, rep_col=0, dedup=0, lm=0, empty=0, out=0)
     for q in paths:
         name = os.path.splitext(os.path.basename(q))[0]
         if os.path.dirname(os.path.abspath(q)) == out_abs:
@@ -116,6 +120,12 @@ def main():
             n = len(rows)
             rows = [r for r in rows if r["end"] - r["start"] >= a.min_dur - 1e-6]
             st["short"] = n - len(rows)
+        if sc:
+            rows, srecs = sc(rows, describe=lambda r: dict(start=r["start"], end=r["end"], speaker=r["speaker"]))
+            st["sc"] = sum(r["action"] == "drop" for r in srecs)
+            st["sc_chg"] = len(srecs) - st["sc"]
+            if sc_cfg['save_report']:
+                save_sc_report(srecs, os.path.join(a.out_dir, "_script_filter", name + ".tsv"))
         if rep:
             rows, rrecs = rep(rows, describe=lambda r: dict(start=r["start"], end=r["end"], speaker=r["speaker"]))
             st["rep"] = sum(r["action"] == "drop" for r in rrecs)
@@ -152,6 +162,8 @@ def main():
             msg += f" | placeholder -{st['ph']}"
         if a.min_dur > 0:
             msg += f" | <{a.min_dur:g}s -{st['short']}"
+        if sc:
+            msg += " | " + sc_stats(srecs)
         if rep:
             msg += " | " + rep_stats(rrecs)
         if a.approach != "none":
@@ -167,7 +179,9 @@ def main():
         for k in tot:
             tot[k] += st.get(k, 0)
     print(f"done: {len(paths)} file(s), {tot['inp']} -> {tot['out']} segments "
-          f"(placeholder -{tot['ph']}, short -{tot['short']}, repeat -{tot['rep']} / {tot['rep_col']} collapsed, empty -{tot['empty']}, LM -{tot['lm']}) "
+          f"(placeholder -{tot['ph']}, short -{tot['short']}, "
+          + (f"script -{tot['sc']} / {tot['sc_chg']} changed, " if sc else "")
+          + f"repeat -{tot['rep']} / {tot['rep_col']} collapsed, empty -{tot['empty']}, LM -{tot['lm']}) "
           f"-> {out_abs}")
 
 
