@@ -22,7 +22,7 @@ vad:
 embedding:
   # --- 3D-Speaker models (fbank front-end). `checkpoint` is a local .pt/.bin/.ckpt; if omitted it is
   #     downloaded from modelscope.
-  name: campplus              # campplus | campplus_vox | eres2net
+  name: campplus              # campplus | campplus_vox | campplus_3dspeaker | eres2net | eres2netv2 | eres2net_large_3dspeaker
   # checkpoint: /models/campplus_cn_en_common.pt
   # Own fine-tuned CAM++ (plain state_dict or PyTorch Lightning .ckpt with `embedding_model.` keys):
   # checkpoint: /home/voice/code/thangtb3/SV/sv_thuan/sv_model_227313.ckpt
@@ -36,6 +36,14 @@ embedding:
   # train_type: lm
   # dataset: vox2
   # l2_normalize: true
+
+  # --- Optional for the 3D-Speaker models and redimnet2: run the network with ONNX Runtime (fp32 or int8),
+  #     made with cascade/quantization (see its README). Unset = PyTorch, exactly as before.
+  # onnx_model: /models/redimnet2/onnx/redimnet2_b6_cnc2_lm_int8_pct.onnx  # redimnet2: keep repo_dir + the SAME checkpoint
+  # onnx_threads: 8                                  # default: all cores
+  # onnx_providers: [CPUExecutionProvider]
+  # onnx_batch: 8                                    # windows per ONNX run (memory); same result for any value
+  #     campplus / campplus_3dspeaker / eres2netv2 / eres2net_large_3dspeaker: only name + onnx_model are needed
 
   # --- WeSpeaker ResNet34 (pyannote format; the embedding VBx's PLDA was trained for)
   # name: wespeaker_resnet34

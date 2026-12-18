@@ -46,8 +46,10 @@ vad:
 |---|---|---|
 | `campplus` (default) | CAM++ 192-d, zh-en | local `checkpoint`, or downloaded from modelscope if omitted |
 | `campplus_vox` | CAM++ 512-d, VoxCeleb | same |
+| `campplus_3dspeaker` | CAM++ 512-d, zh-cn 3D-Speaker (`iic/speech_campplus_sv_zh-cn_3dspeaker_16k`) | same |
 | `eres2net` | ERes2Net (huge) | same |
 | `eres2netv2` | ERes2NetV2 192-d | same |
+| `eres2net_large_3dspeaker` | ERes2Net-large 512-d, zh-cn 3D-Speaker (`iic/speech_eres2net_large_sv_zh-cn_3dspeaker_16k`) | same |
 | `redimnet2` | ReDimNet2 192-d, raw waveform | `repo_dir` = local `redimnet2/` folder; `checkpoint` = local `.pt` |
 | `wespeaker_resnet34` | WeSpeaker ResNet34 (pyannote format) | `checkpoint` = local dir (+ `subfolder`) |
 
@@ -79,6 +81,51 @@ embedding:
 - The model must use the same front-end as 3D-Speaker: 80-dim fbank, 16 kHz, mean normalisation.
 - A fine-tuned model gives a different cosine-score range. Re-tune cosine thresholds: `mer_cos`, the `AHC` `fix_cos_thr`, and the `pyannote_ahc` `threshold`.
 - After switching models, delete the recipe's cached `embeddings/` folder.
+
+#### ONNX / int8 models (`embedding.onnx_model`, optional)
+
+The CAM++ / ERes2Net(V2) / ReDimNet2 network can run in **ONNX Runtime** instead of PyTorch, as **fp32** or as an
+**int8** (quantized) model. Make the files with `cascade/quantization/`; that folder's README has the method, all
+options and the benchmark. Ready-made files are in `cascade/cache/<model>/onnx/`.
+
+```yaml
+# ReDimNet2: keep repo_dir + checkpoint (they give the front-end); use the checkpoint the ONNX file was made from
+embedding:
+  name: redimnet2
+  repo_dir: /mnt/d/Research_Projects/LastDiar/cascade/redimnet2
+  checkpoint: /mnt/d/Research_Projects/LastDiar/cascade/cache/redimnet2/b6-vb2-vox2-cnc2-lm/b6-vb2+vox2+cnc2_v0-lm.pt
+  onnx_model: /mnt/d/Research_Projects/LastDiar/cascade/cache/redimnet2/b6-vb2-vox2-cnc2-lm/onnx/redimnet2_b6_cnc2_lm_int8_pct.onnx
+
+# CAM++ / ERes2Net: no checkpoint needed (the weights are inside the ONNX file); `name` selects the fbank front-end
+embedding:
+  name: campplus      # or campplus_3dspeaker / eres2netv2 / eres2net_large_3dspeaker, matching the ONNX file
+  onnx_model: /mnt/d/Research_Projects/LastDiar/cascade/cache/speech_campplus_sv_zh_en_16k-common_advanced/onnx/campplus_cn_en_common_int8_pct.onnx
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `onnx_model` | unset | ONNX file of the network. **Unset = PyTorch, exactly as before** (checked: identical embeddings) |
+| `onnx_threads` | all cores | ONNX Runtime intra-op threads |
+| `onnx_providers` | `[CPUExecutionProvider]` | e.g. `[CUDAExecutionProvider, CPUExecutionProvider]` for an fp32 file on GPU |
+| `onnx_batch` | 8 | windows per ONNX run. The pipeline sends 64 windows at once; with all 64 the int8 ReDimNet2 b6 model ran out of memory on a 7 GB laptop. Lower it if memory is short; same result for any value |
+
+- **How it runs:**
+  - The front-end (fbank / ReDimNet2 spectrogram) stays in PyTorch fp32 on the CPU.
+  - The ONNX network runs where its provider says. The embeddings are returned as fp32.
+- **Checks at start-up:**
+  - The pipeline stops with an error if the file is for the other model family (input `fbank` vs `spec`).
+  - For ReDimNet2 it prints a warning if the file was exported from another checkpoint.
+- **Needs** `onnxruntime` (already in `requirements.txt`).
+- **Measured on a laptop CPU** (i7-1165G7, 8 threads; per 1.5 s window; details in `cascade/quantization/README.md`):
+
+  | Embedding | Speed per window | 30 min of audio (embedding step only) | Accuracy vs PyTorch fp32 |
+  |---|---|---|---|
+  | ReDimNet2 b6, PyTorch fp32 (before) | 1.66 s | ~66 min | — |
+  | ReDimNet2 b6, `..._int8_pct.onnx` | 0.22 s | ~9 min | same EER / minDCF; cosine ≥ 0.97 |
+  | ReDimNet2 b3, `..._fp32.onnx` | 0.075 s | ~3 min | identical to its PyTorch model |
+  | CAM++ zh-en, `..._fp32.onnx` / `..._int8_pct.onnx` | 0.016 s | < 1 min | identical / cosine ≥ 0.95 |
+
+- **After switching** to a different model, delete the cached embeddings. int8 and fp32 of the same model use the same thresholds.
 
 ### Overlap detection (`overlap.name`, used with `--include_overlap`)
 
@@ -414,7 +461,7 @@ has one active block and commented alternatives; to switch, comment one block an
 | Section | Options in the file |
 |---|---|
 | `vad` | `fsmn` (`cache/speech_fsmn_vad_zh-cn-16k-common-pytorch`) / `silero` |
-| `embedding` | `campplus` (`campplus_cn_common.bin`) / `eres2netv2` (`pretrained_eres2netv2.ckpt`) / `redimnet2` (`b6-vb2+vox2+cnc2_v0-lm.pt`, `repo_dir` = `cascade/redimnet2`) / `wespeaker_resnet34` (`speaker-diarization-community-1`, `subfolder: embedding`) |
+| `embedding` | `campplus` (`campplus_cn_common.bin`) / `eres2netv2` (`pretrained_eres2netv2.ckpt`) / `redimnet2` (`b6-vb2+vox2+cnc2_v0-lm.pt`, `repo_dir` = `cascade/redimnet2`) / `wespeaker_resnet34` (`speaker-diarization-community-1`, `subfolder: embedding`); ONNX: ReDimNet2 b6 int8, ReDimNet2 b3 fp32, CAM++ zh-en int8 (`onnx_model`, see section 2) |
 | `overlap` | `pyannote` with `speaker-diarization-community-1`, `subfolder: segmentation` |
 | `cluster` | `spectral` / `pyannote_ahc` / `vbx` (`plda_dir` = `.../speaker-diarization-community-1/plda`; pair with `wespeaker_resnet34`) |
 
@@ -445,7 +492,7 @@ Before a long run, on one short file:
 ```
 speakerlab/diar_backends/
   vad.py          build_vad()               fsmn / silero
-  embedding.py    build_embedder()          campplus / eres2net / redimnet2 / wespeaker_resnet34
+  embedding.py    build_embedder()          campplus / eres2net / redimnet2 / wespeaker_resnet34 (+ ONNX: onnx_model)
   overlap.py      build_overlap_detector()  segmentation3 / pyannote
   clustering.py   build_clustering()        spectral / umap_hdbscan / AHC / pyannote_ahc / vbx
   vbx_core.py     VBx (copied from DiariZen, Apache-2.0; HMM forward-backward added from BUT VBx)
@@ -459,11 +506,12 @@ egs/3dspeaker/speaker-diarization/
   conf/diar_backends.yaml                   sample config
   conf/diar_cache.yaml                      config for the local cascade/cache models
   run_audio.sh, local/*.py                  staged recipe (--backend_conf)
+../quantization/                            export / int8-quantize / evaluate the embedding models in ONNX (own README)
 ```
 
 ## 9. Beta features (testing)
 
-> **Status: beta, for testing.** Last updated **2026-12-15** (rev 2). Every option below is **off by default**: without
+> **Status: beta, for testing.** Last updated **2026-12-18**. Every option below is **off by default**: without
 > them, all commands give exactly the same output as the stable version described in sections 1–8.
 > Remove the option (or the `beta:` block) to go back to the stable behaviour.
 
@@ -475,6 +523,7 @@ egs/3dspeaker/speaker-diarization/
 | 2026-12-15 | DOVER-Lap fusion | New `--trust SYSTEM` (+ `--names`, `--trust_min_dur`): in single-speaker regions where the systems disagree on who speaks, one chosen system decides. Also removes the tie case (e.g. 0.2 + 0.3 vs 0.5) that output two speakers (fake overlap) | `speakerlab/bin/dover_lap_fusion.py`, `speakerlab/dover_lap/src/{doverlap,label_mapping,label_voting}.py`, `speakerlab/dover_lap/src/voting/average.py` | off |
 | 2026-12-15 (rev 2) | DOVER-Lap fusion | Trust rule narrowed: after label mapping, trust applies **only** to single-speaker regions (every system has exactly one speaker) where **all** systems name **different** mapped speakers (e.g. 0 / 1 / 2); all other regions (full agreement, 2-vs-1, a system silent, a system overlapping) use the original vote. New `--min_dur` (default **0.1 s with `--trust`**, 0 otherwise): removes output turns shorter than this and joins same-speaker gaps shorter than this | `speakerlab/bin/dover_lap_fusion.py`, `speakerlab/dover_lap/src/voting/average.py` | off |
 | 2026-12-15 | Tools | New read-only `rttm_stats.py`: fragmentation statistics to compare outputs side by side | `speakerlab/bin/rttm_stats.py` (new) | — |
+| 2026-12-18 | Speaker embedding | New `embedding.onnx_model` (+ `onnx_threads`, `onnx_providers`, `onnx_batch`): run CAM++ / ERes2Net(V2) / ReDimNet2 with ONNX Runtime, fp32 or int8. New names `campplus_3dspeaker`, `eres2net_large_3dspeaker`. Export / quantization / evaluation scripts in `cascade/quantization/` (see section 2 and that README) | `speakerlab/diar_backends/embedding.py`, `conf/diar_backends.yaml`, `conf/diar_cache.yaml` (commented examples), `cascade/quantization/` (new) | off (unset = PyTorch) |
 
 Why: user feedback on the meeting-note output: *"Có hiện tượng bị cắt vụn: trong 1 đoạn khoảng 2-3s thậm chí là
 không overlap, nhưng lại có 2-3 speakers và bị cắt thành các segment rất ngắn <0.2/0.3s"*, and the request to let
